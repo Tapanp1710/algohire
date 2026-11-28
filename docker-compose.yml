@@ -23,6 +23,7 @@ services:
 
   redis:
     image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
     ports: ["56379:6379"]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
@@ -39,6 +40,60 @@ services:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
       interval: 5s
       retries: 30
+
+  workflow:
+    build: { context: ., dockerfile: Dockerfile.service, args: { SERVICE: workflow } }
+    environment:
+      <<: *service-env
+      PORT: 4001
+      DATABASE_URL: postgres://algohire:algohire@postgres:5432/algohire_workflow
+    ports: ["4001:4001"]
+    depends_on: { postgres: { condition: service_healthy }, rabbitmq: { condition: service_healthy } }
+    restart: unless-stopped
+
+  issuance-api:
+    build: { context: ., dockerfile: Dockerfile.service, args: { SERVICE: issuance } }
+    environment:
+      <<: *service-env
+      ROLE: api
+      PORT: 4002
+      DATABASE_URL: postgres://algohire:algohire@postgres:5432/algohire_issuance
+    ports: ["4002:4002"]
+    depends_on: { postgres: { condition: service_healthy }, rabbitmq: { condition: service_healthy } }
+    restart: unless-stopped
+
+  # Background PDF/delivery workers. Two replicas compete for jobs via leases (FOR UPDATE SKIP LOCKED).
+  # restart: always => a crashed worker (Failure Observatory) comes back automatically.
+  issuance-worker:
+    build: { context: ., dockerfile: Dockerfile.service, args: { SERVICE: issuance } }
+    environment:
+      <<: *service-env
+      ROLE: worker
+      JOB_LEASE_SECONDS: 10
+      PUBLIC_VERIFY_BASE_URL: ${PUBLIC_VERIFY_BASE_URL:-http://localhost:8080}
+      DATABASE_URL: postgres://algohire:algohire@postgres:5432/algohire_issuance
+    depends_on: { issuance-api: { condition: service_started } }
+    deploy: { replicas: 2 }
+    restart: always
+
+  verification:
+    build: { context: ., dockerfile: Dockerfile.service, args: { SERVICE: verification } }
+    environment:
+      <<: *service-env
+      PORT: 4003
+      SELF_URL: http://verification:4003
+      ISSUANCE_URL: http://issuance-api:4002
+      REDIS_URL: redis://redis:6379
+      DATABASE_URL: postgres://algohire:algohire@postgres:5432/algohire_verification
+    ports: ["4003:4003"]
+    depends_on: { postgres: { condition: service_healthy }, rabbitmq: { condition: service_healthy }, redis: { condition: service_healthy } }
+    restart: unless-stopped
+
+  frontend:
+    build: { context: ., dockerfile: frontend/Dockerfile }
+    ports: ["8080:80"]
+    depends_on: [workflow, issuance-api, verification]
+    restart: unless-stopped
 
 volumes:
   pgdata:

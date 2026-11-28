@@ -1,0 +1,15 @@
+# One image for every Node service; SERVICE selects the entrypoint.
+FROM node:20-alpine
+WORKDIR /app
+COPY package.json package-lock.json tsconfig.base.json ./
+COPY packages/shared/package.json packages/shared/
+COPY services/workflow/package.json services/workflow/
+COPY services/issuance/package.json services/issuance/
+COPY services/verification/package.json services/verification/
+COPY frontend/package.json frontend/
+RUN npm ci --no-audit --no-fund --include-workspace-root -w @algohire/shared -w @algohire/workflow -w @algohire/issuance -w @algohire/verification
+COPY packages packages
+COPY services services
+ARG SERVICE
+ENV SERVICE=${SERVICE} NODE_ENV=production
+CMD ["sh", "-c", "exec npx tsx services/${SERVICE}/src/main.ts"]
