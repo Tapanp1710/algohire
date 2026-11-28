@@ -26,7 +26,6 @@ export function Layout({ session, onSignOut, children }: { session: Session | nu
     { label: 'Public', items: [{ to: '/verify', label: 'Verify a certificate', icon: 'shield', show: true }] },
     { label: 'Developer', items: [{ to: '/observatory', label: 'Failure observatory', icon: 'activity', show: true }] },
   ];
-  const current = sections.flatMap((s) => s.items).find((i) => loc.pathname.startsWith(i.to));
   const initials = session?.user.displayName.split(' ').filter(Boolean).slice(-2).map((w) => w[0]).join('').toUpperCase() ?? '';
 
   const signOut = async () => {
@@ -53,13 +52,12 @@ export function Layout({ session, onSignOut, children }: { session: Session | nu
             );
           })}
         </nav>
-        <div className="sidebar-foot">{session ? `Signed in as ${session.user.username}` : 'Public access'}</div>
       </aside>
       <div className="scrim" onClick={() => setOpen(false)} />
       <div className="main-col">
         <header className="topbar">
           <button className="icon-btn menu-btn" aria-label="Open navigation" onClick={() => setOpen(true)}><Icon name="menu" /></button>
-          <span className="topbar-title">{current?.label ?? 'AlgoHire'}</span>
+          <span className="topbar-title">AlgoHire</span>
           <div className="spacer" />
           {session ? (
             <div className="user-chip">

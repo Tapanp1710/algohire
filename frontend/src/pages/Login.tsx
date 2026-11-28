@@ -34,13 +34,8 @@ export default function LoginPage({ onLogin }: { onLogin: (s: Session) => void }
         </div>
         <div>
           <h2>Certificate issuance and verification for skills training programmes.</h2>
-          <ul>
-            <li>Upload and validate training batches</li>
-            <li>Two-level district and state approval</li>
-            <li>Tamper-evident certificates with QR verification</li>
-          </ul>
         </div>
-        <p className="small">Verifying a certificate? No account is needed — <Link to="/verify" style={{ color: '#9db8f5' }}>use the public verification page</Link>.</p>
+        <span />
       </aside>
       <main className="login-main">
         <form className="login-card" onSubmit={submit} noValidate>
