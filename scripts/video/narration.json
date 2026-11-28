@@ -1,0 +1,18 @@
+[
+  { "id": "01", "scene": 1, "tts": "Algo Hire takes skill certification from candidate assessment to a credential anyone can verify.", "caption": "AlgoHire takes skill certification from candidate assessment to a credential anyone can verify." },
+  { "id": "02", "scene": 2, "tts": "Training centres upload candidate batches as CSV files.", "caption": "Training centres upload candidate batches as CSV files." },
+  { "id": "03", "scene": 2, "tts": "Every row is validated, and a file with errors is never partly saved.", "caption": "Every row is validated, and a file with errors is never partly saved." },
+  { "id": "04", "scene": 3, "tts": "Candidates are checked against the course's published rules. Passing marks and attendance are enforced separately.", "caption": "Candidates are checked against the course's published rules. Passing marks and attendance are enforced separately." },
+  { "id": "05", "scene": 3, "tts": "Each decision explains itself, and records the rule version it used.", "caption": "Each decision explains itself, and records the rule version it used." },
+  { "id": "06", "scene": 4, "tts": "A State Officer can override a decision, but only with a recorded reason.", "caption": "A State Officer can override a decision, but only with a recorded reason." },
+  { "id": "07", "scene": 4, "tts": "The original decision stays in the audit trail.", "caption": "The original decision stays in the audit trail." },
+  { "id": "08", "scene": 5, "tts": "Two different District Officers review the batch, then the State gives final approval.", "caption": "Two different District Officers review the batch, then the State gives final approval." },
+  { "id": "09", "scene": 5, "tts": "Certificates are generated automatically, each with its own QR code.", "caption": "Certificates are generated automatically, each with its own QR code." },
+  { "id": "10", "scene": 6, "tts": "Anyone can verify a certificate, without logging in.", "caption": "Anyone can verify a certificate, without logging in." },
+  { "id": "11", "scene": 6, "tts": "Revoked and replaced certificates are never shown as valid.", "caption": "Revoked and replaced certificates are never shown as valid." },
+  { "id": "12", "scene": 7, "tts": "Before a rule changes, the Policy Impact Simulator shows who would be affected, and how each centre's pass rate would move.", "caption": "Before a rule changes, the Policy Impact Simulator shows who would be affected, and how each centre's pass rate would move." },
+  { "id": "13", "scene": 7, "tts": "It is read-only. No records are modified.", "caption": "It is read-only. No records are modified." },
+  { "id": "14", "scene": 8, "tts": "Behind the scenes, independent services and idempotent workers recover from failures.", "caption": "Behind the scenes, independent services and idempotent workers recover from failures." },
+  { "id": "15", "scene": 8, "tts": "Here, a worker crashes mid-certificate. The job is retried, and no duplicate is issued.", "caption": "Here, a worker crashes mid-certificate. The job is retried, and no duplicate is issued." },
+  { "id": "16", "scene": 9, "tts": "Algo Hire. Accountable approvals. Reliable issuance. Verifiable credentials.", "caption": "AlgoHire. Accountable approvals. Reliable issuance. Verifiable credentials." }
+]
