@@ -6,6 +6,13 @@ info:
     Three independently deployable services behind one gateway. Paths are shown with their gateway prefix
     (`/api/workflow`, `/api/issuance`, `/api/verification`); each service also serves them without the prefix on its own port
     (4001, 4002, 4003). All responses carry `X-Correlation-Id` (send one to propagate it).
+    Errors use `{"error": "<message>", "details": ...}`; unhandled errors return 500 with `correlationId`.
+
+    Event catalogue (internal RabbitMQ topic exchange; envelope = components.schemas.EventEnvelope):
+    batch.approved (BatchApprovedPayload), correction.approved (CorrectionApprovedPayload),
+    certificate.issued (CertificateIssuedPayload), certificate.revoked (CertificateRevokedPayload),
+    certificate.replaced (CertificateReplacedPayload). The certificate.* events are forwarded to partner webhooks
+    as components.schemas.WebhookDelivery, signed as described there.
 servers:
   - url: http://localhost:8080
 tags:
@@ -55,6 +62,145 @@ components:
     ReviewResult:
       type: object
       properties: { batchId: { type: string }, from: { type: string }, to: { type: string }, transitioned: { type: boolean } }
+    WebhookDelivery:
+      type: object
+      description: |
+        Body POSTed to a partner's webhook URL. Headers: `Content-Type: application/json`, `X-AlgoHire-Event` (event type),
+        `X-AlgoHire-Delivery` (delivery id; use it to de-duplicate, since delivery is at-least-once) and
+        `X-AlgoHire-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>`.
+
+        Verifying a delivery:
+        1. Parse the header with `^t=(\d+),v1=([0-9a-f]{64})$`; reject if it does not match.
+        2. Reject if |now - t| > 300 seconds (replay protection).
+        3. Compute HMAC-SHA256 with your webhook secret over the exact string `<t>.<raw request body bytes>`. Do not re-serialise the JSON.
+        4. Compare with v1 in constant time (e.g. Node `crypto.timingSafeEqual`, Python `hmac.compare_digest`).
+        Answer 2xx to acknowledge. Any other status or a timeout is retried with exponential backoff (capped at 10 minutes, for up to 24 hours).
+      required: [id, type, occurredAt, data]
+      properties:
+        id: { type: string, format: uuid, description: source event id }
+        type: { type: string, enum: [certificate.issued, certificate.revoked, certificate.replaced] }
+        occurredAt: { type: string, format: date-time }
+        data:
+          description: Event payload with `phone` and `candidateId` removed
+          oneOf:
+            - { $ref: '#/components/schemas/CertificateIssuedPublic' }
+            - { $ref: '#/components/schemas/CertificateRevokedPayload' }
+            - { $ref: '#/components/schemas/CertificateReplacedPayload' }
+      example:
+        id: 3f1c2b4e-8a9d-4c1e-9b7a-2d6e5f4a3b21
+        type: certificate.revoked
+        occurredAt: '2026-11-22T09:00:00.000Z'
+        data: { certificateId: AH-2026-7Q3KX9ZB, reason: issued in error, at: '2026-11-22T09:00:00.000Z', by: admin1 }
+    EventEnvelope:
+      type: object
+      description: Envelope of every internal RabbitMQ event (packages/shared/src/events.ts). Routing key = type.
+      properties:
+        eventId: { type: string, format: uuid }
+        type: { type: string }
+        aggregateId: { type: string }
+        occurredAt: { type: string, format: date-time }
+        correlationId: { type: string }
+        source: { type: string, enum: [workflow-service, issuance-service] }
+        payload: { type: object }
+    BatchApprovedPayload:
+      type: object
+      description: 'Event catalogue: batch.approved (workflow → issuance). Emitted once, on the final state approval.'
+      properties:
+        batchId: { type: string, format: uuid }
+        batchCode: { type: string }
+        courseId: { type: string }
+        courseName: { type: string }
+        centreId: { type: string }
+        centreName: { type: string }
+        candidates:
+          type: array
+          description: eligible candidates only
+          items:
+            type: object
+            properties:
+              candidateId: { type: string, format: uuid }
+              enrollmentNo: { type: string }
+              name: { type: string }
+              phone: { type: string }
+              email: { type: string, nullable: true }
+              attendance: { type: number }
+              marks: { type: number }
+              decisionId: { type: string }
+              ruleVersion: { type: integer }
+              override: { type: boolean }
+    CorrectionApprovedPayload:
+      type: object
+      description: 'Event catalogue: correction.approved (workflow → issuance). Triggers a re-issue job keyed correction:<correctionId>.'
+      properties:
+        correctionId: { type: string }
+        certificateId: { type: string }
+        candidateId: { type: string }
+        changes: { type: object, properties: { name: { type: string } } }
+        reason: { type: string }
+    CertificateIssuedPayload:
+      type: object
+      description: 'Event catalogue: certificate.issued (issuance → verification, workflow; forwarded to partners without phone/candidateId).'
+      properties:
+        certificateId: { type: string }
+        candidateId: { type: string }
+        batchId: { type: string }
+        batchCode: { type: string }
+        enrollmentNo: { type: string }
+        candidateName: { type: string }
+        phone: { type: string }
+        courseId: { type: string }
+        courseName: { type: string }
+        centreName: { type: string }
+        issuedAt: { type: string, format: date-time }
+        replaces: { type: string, nullable: true }
+        pdfSha256: { type: string }
+    CertificateIssuedPublic:
+      type: object
+      description: certificate.issued as sent to partners (phone and candidateId removed)
+      properties:
+        certificateId: { type: string }
+        batchId: { type: string }
+        batchCode: { type: string }
+        enrollmentNo: { type: string }
+        candidateName: { type: string }
+        courseId: { type: string }
+        courseName: { type: string }
+        centreName: { type: string }
+        issuedAt: { type: string, format: date-time }
+        replaces: { type: string, nullable: true }
+        pdfSha256: { type: string }
+    CertificateRevokedPayload:
+      type: object
+      description: 'Event catalogue: certificate.revoked (issuance → verification, workflow, partners).'
+      properties:
+        certificateId: { type: string }
+        reason: { type: string }
+        at: { type: string, format: date-time }
+        by: { type: string, description: id of the admin who revoked }
+    CertificateReplacedPayload:
+      type: object
+      description: 'Event catalogue: certificate.replaced (issuance → verification, workflow, partners). Emitted with the certificate.issued of the replacement.'
+      properties:
+        certificateId: { type: string, description: the old certificate }
+        replacedBy: { type: string, description: the new certificate }
+        at: { type: string, format: date-time }
+  headers:
+    X-RateLimit-Limit: { description: Requests allowed per partner per one-minute fixed window, schema: { type: integer, example: 60 } }
+    X-RateLimit-Remaining: { description: Requests left in the current window, schema: { type: integer, example: 57 } }
+    X-RateLimit-Backend: { description: 'redis, or memory when Redis is unavailable (per-replica fallback limiter)', schema: { type: string, enum: [redis, memory] } }
+    Retry-After: { description: Seconds until the current window resets, schema: { type: integer, example: 23 } }
+  responses:
+    Unauthorized:
+      description: X-API-Key missing, unknown or deactivated
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' }, examples: { missing: { value: { error: X-API-Key header required } }, invalid: { value: { error: invalid API key } } } } }
+    RateLimited:
+      description: Per-partner rate limit exceeded
+      headers:
+        Retry-After: { $ref: '#/components/headers/Retry-After' }
+        X-RateLimit-Limit: { $ref: '#/components/headers/X-RateLimit-Limit' }
+        X-RateLimit-Remaining: { $ref: '#/components/headers/X-RateLimit-Remaining' }
+        X-RateLimit-Backend: { $ref: '#/components/headers/X-RateLimit-Backend' }
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' }, example: { error: rate limit exceeded } } }
 paths:
   /api/workflow/auth/login:
     post:
@@ -168,35 +314,91 @@ paths:
       parameters: [{ name: afterId, in: query, schema: { type: integer } }, { name: limit, in: query, schema: { type: integer, maximum: 1000 } }]
       responses: { '200': { description: '{events[], nextAfterId}' } }
   /api/verification/verify/{id}:
-    parameters: [{ name: id, in: path, required: true, schema: { type: string, example: AH-2026-7Q3KX9ZB } }]
+    parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^AH-\d{4}-[0-9A-Z]{8}$', example: AH-2026-7Q3KX9ZB } }]
     get:
       tags: [verification]
       summary: Public verification (no login). Target of the QR code.
+      description: |
+        Served from the verification read model, with a 30 s Redis cache (`source` says which). There is no application-level
+        rate limit on this endpoint, so no X-RateLimit headers are sent; per-IP limits belong at the gateway/WAF.
       responses:
-        '200': { description: found, content: { application/json: { schema: { $ref: '#/components/schemas/Verification' } } } }
-        '404': { description: not found }
-        '400': { description: invalid format }
+        '200':
+          description: found (status may be valid, revoked or replaced; only `valid` has valid=true)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Verification' }
+              examples:
+                valid:
+                  value: { certificateId: AH-2026-7Q3KX9ZB, status: valid, valid: true, candidateName: Asha Kumar, courseName: Web Development Basics, centreName: Hyderabad Centre 1, issuedAt: '2026-11-20T10:15:00.000Z', replaces: null, replacedBy: null, revokedReason: null, revokedAt: null, pdfSha256: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08, source: database }
+                revoked:
+                  value: { certificateId: AH-2026-7Q3KX9ZB, status: revoked, valid: false, candidateName: Asha Kumar, courseName: Web Development Basics, centreName: Hyderabad Centre 1, issuedAt: '2026-11-20T10:15:00.000Z', replaces: null, replacedBy: null, revokedReason: issued in error, revokedAt: '2026-11-22T09:00:00.000Z', source: cache }
+        '404':
+          description: not found
+          content: { application/json: { example: { certificateId: AH-2026-AAAAAAAA, status: not_found, valid: false } } }
+        '400':
+          description: invalid format
+          content: { application/json: { example: { certificateId: hello, status: invalid_format, valid: false } } }
   /api/verification/partner/v1/verify/bulk:
     post:
       tags: [partner]
       security: [{ apiKey: [] }]
-      summary: Bulk verification, up to 1000 ids. Rate limited per partner (X-RateLimit-* headers).
-      requestBody: { content: { application/json: { schema: { type: object, properties: { certificateIds: { type: array, maxItems: 1000, items: { type: string } } } } } } }
+      summary: Bulk verification, up to 1000 ids per call. Rate limited per partner.
+      description: IDs are trimmed, upper-cased and de-duplicated before lookup. One request counts as one unit of the per-minute budget regardless of how many IDs it carries.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [certificateIds], properties: { certificateIds: { type: array, minItems: 1, maxItems: 1000, items: { type: string } } } }
+            example: { certificateIds: [AH-2026-7Q3KX9ZB, AH-2026-AAAAAAAA] }
       responses:
-        '200': { description: '{count, summary, results[]}' }
-        '401': { description: missing/invalid key }
-        '413': { description: more than 1000 ids }
-        '429': { description: rate limited (Retry-After) }
+        '200':
+          description: results in request order (after de-duplication)
+          headers: { X-RateLimit-Limit: { $ref: '#/components/headers/X-RateLimit-Limit' }, X-RateLimit-Remaining: { $ref: '#/components/headers/X-RateLimit-Remaining' }, X-RateLimit-Backend: { $ref: '#/components/headers/X-RateLimit-Backend' } }
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  count: { type: integer }
+                  summary: { type: object, additionalProperties: { type: integer }, description: count per status }
+                  results: { type: array, items: { $ref: '#/components/schemas/Verification' } }
+              example:
+                count: 2
+                summary: { valid: 1, not_found: 1 }
+                results:
+                  - { certificateId: AH-2026-7Q3KX9ZB, status: valid, valid: true, candidateName: Asha Kumar, courseName: Web Development Basics, centreName: Hyderabad Centre 1, issuedAt: '2026-11-20T10:15:00.000Z', replaces: null, replacedBy: null, revokedReason: null, revokedAt: null, pdfSha256: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08 }
+                  - { certificateId: AH-2026-AAAAAAAA, status: not_found, valid: false }
+        '400': { description: certificateIds missing or empty, content: { application/json: { schema: { $ref: '#/components/schemas/Error' }, example: { error: certificateIds must be a non-empty array } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '413': { description: more than 1000 ids, content: { application/json: { schema: { $ref: '#/components/schemas/Error' }, example: { error: at most 1000 certificate ids per request } } } }
+        '429': { $ref: '#/components/responses/RateLimited' }
   /api/verification/partner/v1/certificates/{id}:
-    parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
-    get: { tags: [partner], security: [{ apiKey: [] }], responses: { '200': { description: verification } } }
+    parameters: [{ name: id, in: path, required: true, schema: { type: string, example: AH-2026-7Q3KX9ZB } }]
+    get:
+      tags: [partner]
+      security: [{ apiKey: [] }]
+      summary: Single verification for partners (same body as public verify)
+      responses:
+        '200':
+          description: found
+          headers: { X-RateLimit-Limit: { $ref: '#/components/headers/X-RateLimit-Limit' }, X-RateLimit-Remaining: { $ref: '#/components/headers/X-RateLimit-Remaining' }, X-RateLimit-Backend: { $ref: '#/components/headers/X-RateLimit-Backend' } }
+          content: { application/json: { schema: { $ref: '#/components/schemas/Verification' } } }
+        '404': { description: not found, content: { application/json: { example: { certificateId: AH-2026-AAAAAAAA, status: not_found, valid: false } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/RateLimited' }
   /api/verification/partner/v1/webhook:
     put:
       tags: [partner]
       security: [{ apiKey: [] }]
-      summary: Set webhook URL. Deliveries are POSTed with X-AlgoHire-Event, X-AlgoHire-Delivery and X-AlgoHire-Signature `t=<unix>,v1=<hex HMAC-SHA256(secret, "<t>.<body>")>`; retried with exponential backoff.
-      requestBody: { content: { application/json: { schema: { type: object, properties: { url: { type: string } } } } } }
-      responses: { '200': { description: updated } }
+      summary: Set the webhook URL for this partner. See components.schemas.WebhookDelivery for payload and signature rules.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [url], properties: { url: { type: string, format: uri } } }, example: { url: 'https://partner.example.com/algohire/webhook' } } }
+      responses:
+        '200': { description: updated, content: { application/json: { example: { webhookUrl: 'https://partner.example.com/algohire/webhook' } } } }
+        '400': { description: url must be http(s), content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/RateLimited' }
   /api/verification/admin/partners:
     post: { tags: [partner], security: [{ bearer: [] }], summary: Create partner (returns API key once), responses: { '201': { description: created } } }
   /api/verification/admin/rebuild:
