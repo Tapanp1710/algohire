@@ -137,7 +137,7 @@ export function buildWorkflowApp(deps: { pool: Pool; broker: Broker; faults: Fau
   app.get('/courses/:id/rules', ah(async (req, res) => {
     res.json((await pool.query(`SELECT * FROM rule_versions WHERE course_id=$1 ORDER BY version DESC`, [req.params.id])).rows);
   }));
-  app.post('/courses/:id/rules', requireRole('admin'), ah(async (req, res) => {
+  app.post('/courses/:id/rules', requireRole('admin', 'state_officer'), ah(async (req, res) => {
     const v = validateCriteria(req.body?.criteria);
     if (!v.ok) throw new HttpError(400, 'invalid criteria', v.errors);
     const row = await withTx(pool, async (c) => {
@@ -272,11 +272,21 @@ export function buildWorkflowApp(deps: { pool: Pool; broker: Broker; faults: Fau
       const out = await withTx(pool, async (c) => {
         const b = await loadBatch(c, req.params.id, true);
         const stage = u.role === 'district_officer' ? 'district' : 'state';
+        let onBehalfOf: string | null = null;
+        let delegationId: string | null = null;
         const expected = stage === 'district' ? 'pending_district' : 'pending_state';
         if (b.status !== expected) throw new HttpError(409, `batch is ${b.status}; ${stage} review not possible`);
         if (stage === 'district') {
           if (u.district !== b.district) throw new HttpError(403, `batch belongs to district ${b.district}`);
-          if (b.assigned_officers.length && !b.assigned_officers.includes(u.sub)) throw new HttpError(403, 'you are not assigned to this batch');
+          if (b.assigned_officers.length && !b.assigned_officers.includes(u.sub)) {
+            // allowed only through an active (started, not ended, not revoked) delegation from an assigned officer
+            const del = await c.query(`SELECT id, from_officer FROM delegations
+                WHERE to_officer=$1 AND from_officer = ANY($2) AND revoked_at IS NULL AND starts_at <= now() AND ends_at > now()
+                ORDER BY created_at LIMIT 1`, [u.sub, b.assigned_officers]);
+            if (!del.rowCount) throw new HttpError(403, 'you are not assigned to this batch and hold no active delegation');
+            onBehalfOf = del.rows[0].from_officer;
+            delegationId = del.rows[0].id;
+          }
         }
         const prior = await c.query(`SELECT 1 FROM approvals WHERE batch_id=$1 AND stage=$2 AND round=$3 AND officer_id=$4`, [b.id, stage, b.round, u.sub]);
         if (prior.rowCount) throw new HttpError(409, 'you have already reviewed this batch in this round');
@@ -293,7 +303,8 @@ export function buildWorkflowApp(deps: { pool: Pool; broker: Broker; faults: Fau
         if (next !== b.status) {
           await c.query(`UPDATE batches SET status=$2, updated_at=now(), approved_at=CASE WHEN $2='approved' THEN now() ELSE approved_at END WHERE id=$1`, [b.id, next]);
         }
-        await audit(c, 'batch', b.id, `review.${stage}.${decision}`, u.sub, b.status, next, { comment, round: b.round }, cid(req));
+        await audit(c, 'batch', b.id, `review.${stage}.${decision}`, u.sub, b.status, next,
+          { comment, round: b.round, ...(onBehalfOf ? { onBehalfOf, delegationId } : {}) }, cid(req));
 
         if (next === 'approved') {
           const cands = await c.query(`SELECT ca.id, ca.enrollment_no, ca.name, ca.phone, ca.email, ca.attendance, ca.marks, d.id AS decision_id, d.is_override, rv.version
@@ -327,9 +338,54 @@ export function buildWorkflowApp(deps: { pool: Pool; broker: Broker; faults: Fau
     res.json(out);
   }));
 
+  // ---- officer hand-over (delegation while on leave) ----
+  app.post('/delegations', requireRole('district_officer'), ah(async (req, res) => {
+    const u = userOf(req);
+    const to = String(req.body?.toOfficerId ?? req.body?.to_officer ?? '');
+    if (!to) throw new HttpError(400, 'toOfficerId is required');
+    if (to === u.sub) throw new HttpError(400, 'you cannot delegate to yourself');
+    const startsAt = req.body?.startsAt ? new Date(String(req.body.startsAt)) : new Date();
+    const endsAt = new Date(String(req.body?.endsAt ?? ''));
+    if (Number.isNaN(startsAt.getTime()) || Number.isNaN(endsAt.getTime())) throw new HttpError(400, 'startsAt/endsAt must be valid dates');
+    if (endsAt.getTime() <= Date.now()) throw new HttpError(400, 'endsAt must be in the future');
+    if (endsAt <= startsAt) throw new HttpError(400, 'endsAt must be after startsAt');
+    const colleague = await pool.query(`SELECT id FROM users WHERE id=$1 AND role='district_officer' AND district=$2`, [to, u.district]);
+    if (!colleague.rowCount) throw new HttpError(400, `delegate must be a district officer in ${u.district}`);
+    const row = await withTx(pool, async (c) => {
+      const { rows } = await c.query(`INSERT INTO delegations(from_officer,to_officer,starts_at,ends_at) VALUES ($1,$2,$3,$4) RETURNING *`,
+        [u.sub, to, startsAt, endsAt]);
+      await audit(c, 'delegation', rows[0].id, 'delegation.created', u.sub, null, 'active', { to, startsAt, endsAt }, cid(req));
+      return rows[0];
+    });
+    res.status(201).json(row);
+  }));
+  app.get('/delegations', requireRole('district_officer', 'state_officer', 'admin'), ah(async (req, res) => {
+    const u = userOf(req);
+    const all = u.role !== 'district_officer';
+    const { rows } = await pool.query(`SELECT d.*, (d.revoked_at IS NULL AND d.starts_at <= now() AND d.ends_at > now()) AS active
+        FROM delegations d WHERE $1 OR d.from_officer=$2 OR d.to_officer=$2 ORDER BY d.created_at DESC`, [all, u.sub]);
+    res.json(rows);
+  }));
+  app.post('/delegations/:id/revoke', requireRole('district_officer', 'admin'), ah(async (req, res) => {
+    const u = userOf(req);
+    if (!/^[0-9a-f-]{36}$/i.test(req.params.id)) throw new HttpError(404, 'delegation not found');
+    const out = await withTx(pool, async (c) => {
+      const { rows } = await c.query(`SELECT * FROM delegations WHERE id=$1 FOR UPDATE`, [req.params.id]);
+      const d = rows[0];
+      if (!d) throw new HttpError(404, 'delegation not found');
+      if (u.role !== 'admin' && d.from_officer !== u.sub) throw new HttpError(403, 'only the delegating officer can revoke');
+      if (d.revoked_at) throw new HttpError(409, 'delegation already revoked');
+      const upd = await c.query(`UPDATE delegations SET revoked_at=now() WHERE id=$1 RETURNING *`, [d.id]);
+      await audit(c, 'delegation', d.id, 'delegation.revoked', u.sub, 'active', 'revoked', null, cid(req));
+      return upd.rows[0];
+    });
+    res.json(out);
+  }));
+
   app.get('/escalations', requireRole('admin', 'state_officer'), ah(async (_req, res) => {
     const { rows } = await pool.query(`SELECT b.id, b.code, b.status, b.assigned_officers, ce.district, ce.name AS centre_name,
-        EXTRACT(EPOCH FROM (now()-b.updated_at))/3600 AS hours_waiting
+        EXTRACT(EPOCH FROM (now()-b.updated_at))/3600 AS hours_waiting,
+        EXISTS (SELECT 1 FROM audit_log a WHERE a.entity_type='batch' AND a.entity_id=b.id::text AND a.action='batch.escalated' AND a.from_status=b.status AND a.details->>'round'=b.round::text) AS escalated
         FROM batches b JOIN centres ce ON ce.id=b.centre_id WHERE b.status IN ('pending_district','pending_state') ORDER BY b.updated_at`);
     res.json(rows.map((r) => ({ ...r, hours_waiting: Number(r.hours_waiting), overdue: Number(r.hours_waiting) >= ESCALATION_HOURS, threshold_hours: ESCALATION_HOURS })));
   }));
@@ -392,7 +448,7 @@ export function buildWorkflowApp(deps: { pool: Pool; broker: Broker; faults: Fau
   app.get('/corrections', requireRole('admin', 'state_officer'), ah(async (_req, res) => {
     res.json((await pool.query(`SELECT * FROM corrections ORDER BY created_at DESC LIMIT 200`)).rows);
   }));
-  app.post('/corrections/:id/decision', requireRole('admin'), ah(async (req, res) => {
+  app.post('/corrections/:id/decision', requireRole('admin', 'state_officer'), ah(async (req, res) => {
     const decision = String(req.body?.decision ?? '');
     if (!['approve', 'reject'].includes(decision)) throw new HttpError(400, 'decision must be approve or reject');
     const out = await withTx(pool, async (c) => {
@@ -421,6 +477,50 @@ export function buildWorkflowApp(deps: { pool: Pool; broker: Broker; faults: Fau
 
   app.use(errorHandler(log));
   return app;
+}
+
+/**
+ * Automatic escalation of overdue reviews. A pending_district batch whose assigned officers
+ * are all on leave (active outgoing delegation) is reassigned to their delegates; anything
+ * else overdue gets one `batch.escalated` audit row per batch, status and round.
+ */
+export async function runEscalations(pool: Pool, hours = Number(process.env.ESCALATION_HOURS ?? 48)) {
+  const overdue = await pool.query(`SELECT id FROM batches WHERE status IN ('pending_district','pending_state')
+      AND updated_at < now() - make_interval(secs => $1::double precision * 3600) ORDER BY updated_at`, [hours]);
+  const result = { escalated: [] as string[], reassigned: [] as string[] };
+  for (const { id } of overdue.rows) {
+    await withTx(pool, async (c) => {
+      const b = await loadBatch(c, id, true);
+      if (!['pending_district', 'pending_state'].includes(b.status)) return;
+      if (b.status === 'pending_district' && b.assigned_officers.length) {
+        const dels = await c.query(`SELECT DISTINCT ON (from_officer) from_officer, to_officer FROM delegations
+            WHERE from_officer = ANY($1) AND revoked_at IS NULL AND starts_at <= now() AND ends_at > now()
+            ORDER BY from_officer, created_at DESC`, [b.assigned_officers]);
+        const delegates = [...new Set(dels.rows.map((d) => d.to_officer as string))];
+        if (dels.rowCount === b.assigned_officers.length && delegates.length >= DISTRICT_APPROVALS_REQUIRED) {
+          await c.query(`UPDATE batches SET assigned_officers=$2, updated_at=now() WHERE id=$1`, [b.id, delegates]);
+          await audit(c, 'batch', b.id, 'officers.reassigned', 'system', b.status, b.status,
+            { from: b.assigned_officers, to: delegates, reason: 'auto: officer on leave' });
+          result.reassigned.push(b.id);
+          return;
+        }
+      }
+      const seen = await c.query(`SELECT 1 FROM audit_log WHERE entity_type='batch' AND entity_id=$1 AND action='batch.escalated'
+          AND from_status=$2 AND details->>'round'=$3`, [b.id, b.status, String(b.round)]);
+      if (seen.rowCount) return;
+      await audit(c, 'batch', b.id, 'batch.escalated', 'system', b.status, b.status,
+        { round: b.round, thresholdHours: hours, assignedOfficers: b.assigned_officers });
+      result.escalated.push(b.id);
+    });
+  }
+  return result;
+}
+
+export function startEscalationLoop(pool: Pool, log?: Logger, intervalMs = 60_000) {
+  const tick = () => runEscalations(pool).catch((e) => log?.error({ err: e }, 'escalation run failed'));
+  const timer = setInterval(tick, intervalMs);
+  timer.unref?.();
+  return timer;
 }
 
 /** Read-only what-if analysis of a proposed rule against every live candidate of a course. */

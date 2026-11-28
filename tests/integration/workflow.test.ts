@@ -1,7 +1,7 @@
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Faults, MemoryBroker, relayOutboxOnce, type Pool } from '@algohire/shared';
-import { buildWorkflowApp, seed, WORKFLOW_FAULTS } from '../../services/workflow/src/app.js';
+import { buildWorkflowApp, runEscalations, seed, WORKFLOW_FAULTS } from '../../services/workflow/src/app.js';
 import { freshDb, testLog } from '../helpers/env.js';
 
 let pool: Pool;
@@ -173,6 +173,75 @@ describe('Policy Impact Simulator', () => {
     expect(after).toBe(before);
     const { upload } = await newBatch(CSV.replace(/WF-/g, 'V2-'));
     expect(upload).toMatchObject({ ruleVersion: 2, eligible: 1 });
+  });
+});
+
+describe('state office powers', () => {
+  it('lets a state officer publish a course rule', async () => {
+    const pub = await request(app).post('/courses/DATA201/rules').set(as('state1')).send({ criteria: [{ field: 'attendance', op: '>=', value: 80 }, { field: 'marks', op: '>=', value: 70 }], notes: 'State office revision' });
+    expect(pub.status).toBe(201);
+    expect(pub.body).toMatchObject({ version: 2, created_by: 'u-state1' });
+    expect((await request(app).post('/courses/DATA201/rules').set(as('officer1')).send({ criteria: [{ field: 'marks', op: '>=', value: 50 }] })).status).toBe(403);
+  });
+});
+
+describe('officer hand-over (delegation)', () => {
+  const inADay = () => new Date(Date.now() + 86_400_000).toISOString();
+  let delegationId = '';
+
+  async function assignedBatch(prefix: string) {
+    const { id } = await newBatch(CSV.replace(/WF-/g, `${prefix}-`));
+    expect((await request(app).post(`/batches/${id}/submit`).set(as('centre1'))).status).toBe(200);
+    expect((await request(app).post(`/batches/${id}/assign`).set(as('admin1')).send({ officerIds: ['u-officer1', 'u-officer2'] })).status).toBe(200);
+    return id;
+  }
+
+  it('lets a same-district colleague approve an assigned batch through an active delegation', async () => {
+    const id = await assignedBatch('DG');
+    expect((await request(app).post(`/batches/${id}/review`).set(as('officer3')).send({ decision: 'approve' })).status).toBe(403);
+    expect((await request(app).post('/delegations').set(as('officer1')).send({ toOfficerId: 'u-officer1', endsAt: inADay() })).status).toBe(400);
+    expect((await request(app).post('/delegations').set(as('officer1')).send({ toOfficerId: 'u-officer4', endsAt: inADay() })).status).toBe(400);
+    expect((await request(app).post('/delegations').set(as('officer1')).send({ toOfficerId: 'u-officer3', endsAt: new Date(Date.now() - 1000).toISOString() })).status).toBe(400);
+    const del = await request(app).post('/delegations').set(as('officer1')).send({ toOfficerId: 'u-officer3', endsAt: inADay() });
+    expect(del.status).toBe(201);
+    delegationId = del.body.id;
+    const received = await request(app).get('/delegations').set(as('officer3'));
+    expect(received.body.some((d: any) => d.id === delegationId && d.active)).toBe(true);
+
+    const r = await request(app).post(`/batches/${id}/review`).set(as('officer3')).send({ decision: 'approve' });
+    expect(r.status).toBe(200);
+    const appr = await pool.query(`SELECT officer_id FROM approvals WHERE batch_id=$1`, [id]);
+    expect(appr.rows.map((x) => x.officer_id)).toEqual(['u-officer3']);
+    const au = await pool.query(`SELECT actor, details FROM audit_log WHERE entity_id=$1 AND action='review.district.approve'`, [id]);
+    expect(au.rows[0]).toMatchObject({ actor: 'u-officer3', details: { onBehalfOf: 'u-officer1' } });
+    // the delegate cannot approve twice in the same round
+    expect((await request(app).post(`/batches/${id}/review`).set(as('officer3')).send({ decision: 'approve' })).status).toBe(409);
+  });
+
+  it('refuses revoked or expired delegations with 403', async () => {
+    const id = await assignedBatch('DX');
+    expect((await request(app).post(`/delegations/${delegationId}/revoke`).set(as('officer2'))).status).toBe(403);
+    expect((await request(app).post(`/delegations/${delegationId}/revoke`).set(as('officer1'))).status).toBe(200);
+    expect((await request(app).post(`/batches/${id}/review`).set(as('officer3')).send({ decision: 'approve' })).status).toBe(403);
+    await pool.query(`INSERT INTO delegations(from_officer,to_officer,starts_at,ends_at) VALUES ('u-officer2','u-officer3',now()-interval '3 days',now()-interval '1 day')`);
+    expect((await request(app).post(`/batches/${id}/review`).set(as('officer3')).send({ decision: 'approve' })).status).toBe(403);
+    expect((await pool.query(`SELECT count(*)::int AS n FROM approvals WHERE batch_id=$1`, [id])).rows[0].n).toBe(0);
+  });
+});
+
+describe('automatic escalation', () => {
+  it('records batch.escalated exactly once for an overdue batch', async () => {
+    const { id } = await newBatch(CSV.replace(/WF-/g, 'ES-'));
+    expect((await request(app).post(`/batches/${id}/submit`).set(as('centre1'))).status).toBe(200);
+    await pool.query(`UPDATE batches SET updated_at=now()-interval '72 hours' WHERE id=$1`, [id]);
+    const first = await runEscalations(pool);
+    expect(first.escalated).toContain(id);
+    const second = await runEscalations(pool);
+    expect(second.escalated).not.toContain(id);
+    const n = await pool.query(`SELECT count(*)::int AS n FROM audit_log WHERE entity_id=$1 AND action='batch.escalated'`, [id]);
+    expect(n.rows[0].n).toBe(1);
+    const esc = await request(app).get('/escalations').set(as('state1'));
+    expect(esc.body.find((e: any) => e.id === id)).toMatchObject({ overdue: true, escalated: true });
   });
 });
 
