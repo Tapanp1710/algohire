@@ -4,7 +4,7 @@ import { api, ApiError, pdfUrl, type Session } from '../api';
 import { useConfirm, useToast } from '../components/feedback';
 import { useLoad } from '../components/useLoad';
 import {
-  Alert, Badge, Button, Card, EmptyState, Field, Icon, Loading, Meter, PageHeader, SearchInput, Segmented, StatusBadge,
+  Alert, Badge, Button, Card, EmptyState, Field, Icon, Loading, PageHeader, SearchInput, Segmented, StatusBadge,
   criterionText, fmtDateTime, relTime,
 } from '../components/ui';
 import { AUDIT_LABEL } from './Overview';
@@ -112,7 +112,7 @@ export default function BatchDetailPage({ session }: { session: Session }) {
       )}
 
       <div className="cols-2">
-        <Card title="Approvals" sub="Every review decision, by round" flush>
+        <Card title="Approvals" flush>
           {b.approvals.length ? (
             <div className="table-wrap"><table className="table">
               <thead><tr><th>Round</th><th>Stage</th><th>Officer</th><th>Decision</th><th>When</th></tr></thead>
@@ -128,7 +128,7 @@ export default function BatchDetailPage({ session }: { session: Session }) {
             </table></div>
           ) : <EmptyState icon="clock" title="No review decisions yet" description={b.status === 'draft' ? 'Reviews start once the centre submits the batch.' : 'Decisions appear here as officers review the batch.'} />}
         </Card>
-        <Card title="Audit history" sub="Complete record of changes to this batch">
+        <Card title="Audit history">
           <ul className="timeline" style={{ maxHeight: 340, overflowY: 'auto' }}>
             {[...b.audit].reverse().map((a: any) => (
               <li key={a.id}>
@@ -153,6 +153,7 @@ export default function BatchDetailPage({ session }: { session: Session }) {
 function Stepper({ b, issued, eligible }: { b: any; issued: number; eligible: number }) {
   const s = b.status;
   const districtVotes = b.approvals.filter((a: any) => a.stage === 'district' && a.round === b.round && a.decision === 'approve');
+  const districtRound = b.approvals.filter((a: any) => a.stage === 'district' && a.round === b.round);
   const stateVote = b.approvals.find((a: any) => a.stage === 'state' && a.round === b.round && a.decision === 'approve');
   const haltStage = ['rejected', 'returned'].includes(s) ? [...b.approvals].reverse().find((a: any) => a.decision !== 'approve')?.stage : null;
   const halted = s === 'rejected' ? 'failed' : 'halted';
@@ -161,7 +162,10 @@ function Stepper({ b, issued, eligible }: { b: any; issued: number; eligible: nu
       st: ['draft', 'returned'].includes(s) ? 'current' : 'done' },
     { k: 'Step 2', t: 'District review', d: 'Two independent district officers',
       st: haltStage === 'district' ? halted : ['pending_state', 'approved'].includes(s) ? 'done' : s === 'pending_district' ? 'current' : '',
-      who: s === 'draft' ? undefined : [0, 1].map((i) => districtVotes[i] ? { ok: true, name: districtVotes[i].display_name } : { ok: false, name: `Approval ${i + 1} pending` }) },
+      who: s === 'pending_district'
+        ? [0, 1].map((i) => districtVotes[i] ? { ok: true, name: districtVotes[i].display_name } : { ok: false, name: `Approval ${i + 1} pending` })
+        : s === 'draft' ? undefined
+        : districtRound.map((a: any): { ok: boolean; name: string } => ({ ok: a.decision === 'approve', name: `${a.display_name}${a.decision === 'approve' ? '' : a.decision === 'return' ? ' — returned' : ' — rejected'}` })) },
     { k: 'Step 3', t: 'State approval', d: 'Final sign-off by the state officer',
       st: haltStage === 'state' ? halted : s === 'approved' ? 'done' : s === 'pending_state' ? 'current' : '',
       who: s === 'approved' || s === 'pending_state' ? [stateVote ? { ok: true, name: stateVote.display_name } : { ok: false, name: 'Awaiting state officer' }] : undefined },
@@ -177,7 +181,7 @@ function Stepper({ b, issued, eligible }: { b: any; issued: number; eligible: nu
             <div className="k">{x.st === 'done' ? <span className="t-success"><Icon name="checkCircle" size={13} /></span> : x.st === 'failed' ? <span className="t-danger"><Icon name="xCircle" size={13} /></span> : x.st === 'halted' ? <span className="t-warning"><Icon name="alert" size={13} /></span> : null}{x.k}</div>
             <div className="t">{x.t}</div>
             <div className="d">{x.d}</div>
-            {x.who && <div className="who">{x.who.map((w, i) => <span key={i} className={w.ok ? '' : 'muted'}>{w.ok ? <span className="t-success"><Icon name="check" size={13} /></span> : <Icon name="clock" size={13} />}{w.name}</span>)}</div>}
+            {x.who && <div className="who">{x.who.map((w: { ok: boolean; name: string }, i: number) => <span key={i} className={w.ok ? '' : 'muted'}>{w.ok ? <span className="t-success"><Icon name="check" size={13} /></span> : w.name.includes(' — ') ? <span className="t-danger"><Icon name="x" size={13} /></span> : <Icon name="clock" size={13} />}{w.name}</span>)}</div>}
           </div>
         ))}
       </div>
@@ -416,10 +420,6 @@ function EligibilityCard({ b, role, run }: { b: any; role: string; run: (fn: () 
                 {!rows.length && <tr><td colSpan={7}><EmptyState icon="search" title="No candidates match" /></td></tr>}
               </tbody>
             </table>
-          </div>
-          <div className="card-foot" style={{ justifyContent: 'flex-start' }}>
-            <div className="meter-row" style={{ width: 260 }}><Meter pct={(eligible / c.length) * 100} tone="success" /><span className="v">{Math.round((eligible / c.length) * 100)}%</span></div>
-            <span className="small muted">pass rate for this batch</span>
           </div>
         </>
       )}
