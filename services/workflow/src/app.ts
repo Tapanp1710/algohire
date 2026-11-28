@@ -1,7 +1,7 @@
 import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import {
   ah, cid, createApp, enqueueEvent, errorHandler, EventTypes, Faults, handleOnce, HttpError, makeEvent,
-  requireRole, signToken, userOf, withTx, type Broker, type Client, type Logger, type Pool,
+  requireRole, rowToEvent, signToken, userOf, withTx, type Broker, type Client, type Logger, type Pool,
 } from '@algohire/shared';
 import { validateCandidateCsv } from './csv.js';
 import { evaluate, validateCriteria, type Criterion } from './eligibility.js';
@@ -96,6 +96,14 @@ export function buildWorkflowApp(deps: { pool: Pool; broker: Broker; faults: Fau
     ]);
     res.json({ service: SERVICE, broker: broker.status(), faults: faults.snapshot(), outbox: outbox.rows, outboxPending: pending.rows[0].n,
       processedEvents: processed.rows[0].n, consumerFailures: failures.rows, batchStatus: statuses.rows });
+  }));
+
+  /** Re-publishes an already-published event to demonstrate idempotent consumers (duplicate delivery). */
+  app.post('/dev/replay/:eventId', ah(async (req, res) => {
+    const { rows } = await pool.query(`SELECT * FROM outbox WHERE event_id::text=$1`, [req.params.eventId]);
+    if (!rows[0]) throw new HttpError(404, 'event not found');
+    await broker.publish(rowToEvent(rows[0]));
+    res.json({ replayed: rows[0].event_id, type: rows[0].type });
   }));
 
   // ---- simulated approval-service outage ----
