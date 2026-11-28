@@ -1,0 +1,26 @@
+AlgoHire — demo narration (Sarvam bulbul:v3, speaker ashutosh, pace 1.2, en-IN)
+The brand is spoken as "Algo Hire" and displayed as "AlgoHire".
+
+[00:00:00,000] ARCHITECTURE
+AlgoHire is a certificate platform for skills training, built as three independent services. Workflow handles batches, rules and approvals. Issuance generates and delivers certificates. And verification answers public and partner checks. Each service owns its own database, and they talk only through events, so one failure never stops the others.
+
+[00:00:22,380] BATCH
+It starts with the training centre, which creates a batch and uploads its candidates as a CSV file. Every row is validated. If anything is wrong, the centre sees exactly which row, and nothing is saved.
+
+[00:00:34,350] RULES
+Each candidate is then checked against the course rule. Here it is: 75% attendance and 60% marks. Every result explains what failed, and records the rule version that was used.
+
+[00:00:47,500] OVERRIDE
+The State Officer can override a decision, but only with a written reason. And the original decision stays in the audit trail.
+
+[00:00:58,024] APPROVAL
+Next, two different District Officers must approve the batch. The same officer can't approve it twice. After the State Officer's final approval, every eligible candidate gets a PDF certificate with a QR code, sent by WhatsApp, or by SMS as a backup.
+
+[00:01:13,384] VERIFICATION
+Employers and the public can verify a certificate without logging in, by scanning its QR code or typing the ID. Revoked or replaced certificates always show as not valid.
+
+[00:01:24,174] SIMULATOR
+Before changing a rule, an administrator can run the Policy Impact Simulator to see who would be affected and how each centre's pass rate would move, without changing any records.
+
+[00:01:35,615] RELIABILITY
+And when something fails? Here, a worker crashes while generating a certificate. The job is retried, the certificate is issued exactly once, and there are no duplicates.
