@@ -13,7 +13,10 @@ export async function handleOnce(pool: pg.Pool, consumer: string, e: EventEnvelo
       const r = await c.query(
         `INSERT INTO processed_events(consumer,event_id,event_type) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`,
         [consumer, e.eventId, e.type]);
-      if (r.rowCount === 0) return false;
+      if (r.rowCount === 0) {
+        await c.query(`INSERT INTO dedupe_log(kind,key) VALUES ('duplicate_event',$1)`, [`${consumer}:${e.type}:${e.eventId}`]);
+        return false;
+      }
       await fn(c);
       return true;
     });

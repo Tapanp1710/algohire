@@ -30,3 +30,19 @@ CREATE TABLE IF NOT EXISTS consumer_failures (
   error       TEXT NOT NULL,
   occurred_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- Fault-injection flags (Failure Observatory), shared by all processes of a service.
+CREATE TABLE IF NOT EXISTS fault_flags (
+  name      TEXT PRIMARY KEY,
+  remaining INT,
+  until     TIMESTAMPTZ,
+  armed_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- Records every time a duplicate was detected and suppressed (observability for idempotency).
+CREATE TABLE IF NOT EXISTS dedupe_log (
+  id          BIGSERIAL PRIMARY KEY,
+  kind        TEXT NOT NULL,
+  key         TEXT NOT NULL,
+  occurred_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
