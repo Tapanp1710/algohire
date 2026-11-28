@@ -115,9 +115,13 @@ describe('partner API', () => {
 
   it('sends signed webhooks and retries while the partner endpoint is down', async () => {
     await pool.query(`UPDATE webhook_deliveries SET status='delivered'`);
-    await faults.arm('partner_webhook_down', { seconds: 30 });
     const id = certId();
     await issue(id);
+    // issued events notify nobody; the partner must check the certificate first
+    expect((await pool.query(`SELECT * FROM webhook_deliveries WHERE status='pending'`)).rows).toHaveLength(0);
+    expect((await request(app).post('/partner/v1/verify/bulk').set('X-API-Key', DEMO_PARTNER_KEY).send({ certificateIds: [id] })).status).toBe(200);
+    await faults.arm('partner_webhook_down', { seconds: 30 });
+    await emit(EventTypes.CertificateRevoked, { certificateId: id, reason: 'Fraud', at: new Date().toISOString() });
     await dispatchWebhooks(pool, testLog);
     const d1 = (await pool.query(`SELECT * FROM webhook_deliveries WHERE partner_id='p-demo' AND status='pending'`)).rows;
     expect(d1).toHaveLength(1);
@@ -131,6 +135,65 @@ describe('partner API', () => {
     expect(inbox.signature_valid).toBe(true);
     expect(inbox.body.data.certificateId).toBe(id);
     expect(inbox.body.data.phone).toBeUndefined();
+  });
+
+  it('notifies only partners that previously checked the certificate (revoked and replaced)', async () => {
+    await pool.query(`INSERT INTO partners(id,name,api_key_hash,webhook_url,webhook_secret) VALUES ('p-other','Other',$1,'http://127.0.0.1:1/hook','s2')`, [hashKey('other-key')]);
+    await pool.query(`UPDATE webhook_deliveries SET status='delivered'`);
+    const id = certId(), oldId = certId(), newId = certId();
+    await issue(id);
+    await issue(oldId);
+    // demo checks via bulk (incl. an unknown id, which must not be recorded); other checks only via single lookup of oldId
+    await request(app).post('/partner/v1/verify/bulk').set('X-API-Key', DEMO_PARTNER_KEY).send({ certificateIds: [id, 'AH-2026-NOPE9999'] });
+    expect((await request(app).get(`/partner/v1/certificates/${oldId}`).set('X-API-Key', 'other-key')).status).toBe(200);
+    expect((await request(app).get(`/partner/v1/certificates/AH-2026-NOPE9998`).set('X-API-Key', 'other-key')).status).toBe(404);
+    const checks = (await pool.query(`SELECT partner_id, certificate_id FROM partner_checks WHERE certificate_id LIKE 'AH-2026-NOPE%'`)).rows;
+    expect(checks).toHaveLength(0);
+
+    const rev = await emit(EventTypes.CertificateRevoked, { certificateId: id, reason: 'Fraud', at: new Date().toISOString() });
+    const revRows = (await pool.query(`SELECT partner_id FROM webhook_deliveries WHERE event_id=$1`, [rev.eventId])).rows;
+    expect(revRows.map((r) => r.partner_id)).toEqual(['p-demo']);
+
+    const rep = await emit(EventTypes.CertificateReplaced, { certificateId: oldId, replacedBy: newId, at: new Date().toISOString() });
+    const newIssue = await issue(newId, { replaces: oldId });
+    const repRows = (await pool.query(`SELECT partner_id FROM webhook_deliveries WHERE event_id=$1`, [rep.eventId])).rows;
+    expect(repRows.map((r) => r.partner_id)).toEqual(['p-other']);
+    expect((await pool.query(`SELECT * FROM webhook_deliveries WHERE event_id=$1`, [newIssue.eventId])).rows).toHaveLength(0);
+    // keep later dispatches from hitting the unreachable p-other endpoint
+    await pool.query(`UPDATE webhook_deliveries SET status='delivered' WHERE partner_id='p-other'`);
+  });
+
+  it('keeps retrying a down endpoint for 24h (not a fixed attempt count), then delivers on recovery', async () => {
+    await pool.query(`UPDATE webhook_deliveries SET status='delivered'`);
+    const id = certId();
+    await issue(id);
+    await request(app).post('/partner/v1/verify/bulk').set('X-API-Key', DEMO_PARTNER_KEY).send({ certificateIds: [id] });
+    await faults.arm('partner_webhook_down', { seconds: 30 });
+    const e = await emit(EventTypes.CertificateRevoked, { certificateId: id, reason: 'Fraud', at: new Date().toISOString() });
+    await pool.query(`UPDATE webhook_deliveries SET attempts=50, next_run_at=now(), created_at=now() - interval '23 hours' WHERE event_id=$1`, [e.eventId]);
+    await dispatchWebhooks(pool, testLog);
+    const d1 = (await pool.query(`SELECT *, extract(epoch from next_run_at - now())::int AS wait FROM webhook_deliveries WHERE event_id=$1`, [e.eventId])).rows[0];
+    expect(d1).toMatchObject({ status: 'pending', attempts: 51, last_status_code: 503 });
+    expect(d1.wait).toBeGreaterThan(590);
+    expect(d1.wait).toBeLessThanOrEqual(600);
+
+    await faults.clear('partner_webhook_down');
+    await pool.query(`UPDATE webhook_deliveries SET next_run_at=now() WHERE event_id=$1`, [e.eventId]);
+    await dispatchWebhooks(pool, testLog);
+    expect((await pool.query(`SELECT * FROM webhook_deliveries WHERE event_id=$1`, [e.eventId])).rows[0]).toMatchObject({ status: 'delivered', attempts: 52, last_status_code: 200 });
+  });
+
+  it('marks a delivery failed only once it is older than 24h', async () => {
+    await pool.query(`UPDATE webhook_deliveries SET status='delivered'`);
+    const id = certId();
+    await issue(id);
+    await request(app).post('/partner/v1/verify/bulk').set('X-API-Key', DEMO_PARTNER_KEY).send({ certificateIds: [id] });
+    await faults.arm('partner_webhook_down', { seconds: 30 });
+    const e = await emit(EventTypes.CertificateRevoked, { certificateId: id, reason: 'Fraud', at: new Date().toISOString() });
+    await pool.query(`UPDATE webhook_deliveries SET created_at=now() - interval '25 hours' WHERE event_id=$1`, [e.eventId]);
+    await dispatchWebhooks(pool, testLog);
+    expect((await pool.query(`SELECT status FROM webhook_deliveries WHERE event_id=$1`, [e.eventId])).rows[0].status).toBe('failed');
+    await faults.clear('partner_webhook_down');
   });
 });
 

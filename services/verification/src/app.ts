@@ -111,10 +111,15 @@ export async function handleCertificateEvent(pool: Pool, edge: Edge, e: EventEnv
   let touched: string[] = [];
   await handleOnce(pool, 'verification.certificates', e, async (c) => {
     touched = await applyCertificateEvent(c, e);
-    // fan-out to partners in the same transaction (webhook outbox)
-    await c.query(`INSERT INTO webhook_deliveries(partner_id,event_id,event_type,payload)
-      SELECT id, $1, $2, $3 FROM partners WHERE active AND webhook_url IS NOT NULL ON CONFLICT DO NOTHING`,
-      [e.eventId, e.type, JSON.stringify({ id: e.eventId, type: e.type, occurredAt: e.occurredAt, data: publicPayload(e) })]);
+    // Fan-out (webhook outbox, same transaction) only to partners that previously checked the affected
+    // certificate. certificate.issued notifies nobody: no partner can have checked a brand-new certificate.
+    // For certificate.replaced, payload.certificateId is the OLD certificate, so partners who checked it are notified.
+    if (e.type === EventTypes.CertificateRevoked || e.type === EventTypes.CertificateReplaced) {
+      await c.query(`INSERT INTO webhook_deliveries(partner_id,event_id,event_type,payload)
+        SELECT p.id, $1, $2, $3 FROM partners p JOIN partner_checks pc ON pc.partner_id=p.id
+        WHERE pc.certificate_id=$4 AND p.active AND p.webhook_url IS NOT NULL ON CONFLICT DO NOTHING`,
+        [e.eventId, e.type, JSON.stringify({ id: e.eventId, type: e.type, occurredAt: e.occurredAt, data: publicPayload(e) }), e.payload?.certificateId]);
+    }
   });
   if (touched.length) await edge.invalidate(touched);
 }
@@ -128,7 +133,12 @@ export async function startVerificationConsumers(pool: Pool, broker: Broker, edg
     (e) => handleCertificateEvent(pool, edge, e));
 }
 
-/** Sends due webhooks with HMAC signatures; failures retry with exponential backoff (max 10 attempts). */
+/** How long a delivery keeps retrying before it is marked failed (covers a partner portal being offline for hours). */
+export const WEBHOOK_RETRY_WINDOW_HOURS = 24;
+export const WEBHOOK_MAX_BACKOFF_SECONDS = 600;
+
+/** Sends due webhooks with HMAC signatures; failures retry with exponential backoff (2^n s, capped at 600 s)
+ *  for 24 hours from the delivery's creation, after which it is marked failed. */
 export async function dispatchWebhooks(pool: Pool, log: Logger, fetchImpl: typeof fetch = fetch): Promise<number> {
   return withTx(pool, async (c) => {
     const { rows } = await c.query(`SELECT d.*, p.webhook_url, p.webhook_secret FROM webhook_deliveries d JOIN partners p ON p.id=d.partner_id
@@ -148,8 +158,10 @@ export async function dispatchWebhooks(pool: Pool, log: Logger, fetchImpl: typeo
       if (!error) {
         await c.query(`UPDATE webhook_deliveries SET status='delivered', attempts=$2, last_status_code=$3, last_error=NULL, delivered_at=now() WHERE id=$1`, [d.id, attempts, code]);
       } else {
-        await c.query(`UPDATE webhook_deliveries SET status=$2, attempts=$3, last_status_code=$4, last_error=$5, next_run_at=now() + make_interval(secs => $6) WHERE id=$1`,
-          [d.id, attempts >= 10 ? 'failed' : 'pending', attempts, code, error, Math.min(300, 2 ** attempts)]);
+        await c.query(`UPDATE webhook_deliveries SET
+            status=CASE WHEN created_at < now() - make_interval(hours => $6) THEN 'failed' ELSE 'pending' END,
+            attempts=$2, last_status_code=$3, last_error=$4, next_run_at=now() + make_interval(secs => $5) WHERE id=$1`,
+          [d.id, attempts, code, error, Math.min(WEBHOOK_MAX_BACKOFF_SECONDS, 2 ** Math.min(attempts, 30)), WEBHOOK_RETRY_WINDOW_HOURS]);
         log.warn({ deliveryId: d.id, attempts, error }, 'webhook delivery failed; will retry');
       }
     }
@@ -226,6 +238,13 @@ export function buildVerificationApp(deps: { pool: Pool; broker: Broker; faults:
     })().then(() => next(), next);
   };
 
+  /** Remembers which partner checked which (existing) certificates, in one multi-row upsert, so they can be notified later. */
+  async function recordChecks(partnerId: string, certificateIds: string[]) {
+    if (!certificateIds.length) return;
+    await pool.query(`INSERT INTO partner_checks(partner_id,certificate_id) SELECT $1, unnest($2::text[])
+      ON CONFLICT (partner_id,certificate_id) DO UPDATE SET last_checked_at=now()`, [partnerId, certificateIds]);
+  }
+
   app.post('/partner/v1/verify/bulk', withPartner, ah(async (req, res) => {
     const ids = req.body?.certificateIds;
     if (!Array.isArray(ids) || ids.length === 0) throw new HttpError(400, 'certificateIds must be a non-empty array');
@@ -233,11 +252,13 @@ export function buildVerificationApp(deps: { pool: Pool; broker: Broker; faults:
     const norm = [...new Set(ids.map((i: unknown) => String(i).trim().toUpperCase()))];
     const { rows } = await pool.query(`SELECT * FROM certificate_views WHERE certificate_id = ANY($1)`, [norm]);
     const byId = new Map(rows.map((r) => [r.certificate_id, toView(r)]));
+    await recordChecks((req as any).partner.id, rows.map((r) => r.certificate_id));
     const results = norm.map((id) => byId.get(id) ?? { certificateId: id, status: 'not_found', valid: false });
     res.json({ count: results.length, summary: results.reduce((a: any, r: any) => ({ ...a, [r.status]: (a[r.status] ?? 0) + 1 }), {}), results });
   }));
   app.get('/partner/v1/certificates/:id', withPartner, ah(async (req, res) => {
     const v = await lookup(String(req.params.id).toUpperCase());
+    if (v.status !== 'not_found') await recordChecks((req as any).partner.id, [v.certificateId]);
     res.status(v.status === 'not_found' ? 404 : 200).json(v);
   }));
   app.put('/partner/v1/webhook', withPartner, ah(async (req, res) => {
