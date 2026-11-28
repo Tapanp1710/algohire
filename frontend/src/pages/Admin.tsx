@@ -3,15 +3,15 @@ import { Link } from 'react-router-dom';
 import { api, pdfUrl } from '../api';
 import { useConfirm, useToast } from '../components/feedback';
 import { useLoad } from '../components/useLoad';
-import { Alert, Button, Card, EmptyState, Field, Icon, Loading, PageHeader, SearchInput, Segmented, StatusBadge, fmtDateTime, relTime } from '../components/ui';
+import { Alert, Button, Card, EmptyState, Field, Icon, Loading, PageHeader, SearchInput, Segmented, StatusBadge, fmtDateTime, fmtTime, relTime } from '../components/ui';
 
 const ID_RE = /^AH-\d{4}-[0-9A-Z]{8}$/;
 
 export default function AdminPage() {
   const toast = useToast();
   const confirm = useConfirm();
-  const corr = useLoad(() => api<any[]>('workflow', '/corrections'), []);
-  const certs = useLoad(() => api<any[]>('issuance', '/certificates'), []);
+  const corr = useLoad(() => api<any[]>('workflow', '/corrections'), [], { intervalMs: 5000 });
+  const certs = useLoad(() => api<any[]>('issuance', '/certificates'), [], { intervalMs: 5000 });
   const [cFilter, setCFilter] = useState<'pending' | 'all'>('pending');
   const [q, setQ] = useState('');
   const [sFilter, setSFilter] = useState<'all' | 'valid' | 'revoked' | 'replaced'>('all');
@@ -55,7 +55,8 @@ export default function AdminPage() {
 
   return (
     <>
-      <PageHeader title="Corrections & revocation" description="Name-correction requests and certificate revocation. All decisions are recorded in the audit log." />
+      <PageHeader title="Corrections & revocation" description="Name-correction requests and certificate revocation. All decisions are recorded in the audit log."
+        actions={<span className="small muted row" style={{ gap: 6 }}><span className="health-dot ok" />Live · updated {fmtTime([certs.updatedAt, corr.updatedAt].filter(Boolean).sort().pop())}</span>} />
 
       <Card title="Correction requests" sub={`${pending.length} awaiting decision`}
         actions={<Segmented label="Filter corrections" value={cFilter} onChange={setCFilter} options={[{ value: 'pending', label: 'Pending', count: pending.length }, { value: 'all', label: 'All', count: corr.data?.length ?? 0 }]} />} flush>

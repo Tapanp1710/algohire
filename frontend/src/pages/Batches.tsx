@@ -3,7 +3,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { api, type Session } from '../api';
 import { useToast } from '../components/feedback';
 import { useLoad } from '../components/useLoad';
-import { Alert, Button, Card, EmptyState, Field, Loading, Meter, PageHeader, SearchInput, StatusBadge, fmtDate } from '../components/ui';
+import { Alert, Button, Card, EmptyState, Field, Loading, Meter, PageHeader, SearchInput, StatusBadge, fmtDate, fmtTime } from '../components/ui';
 
 const STATUSES = [
   ['all', 'All statuses'], ['draft', 'Draft'], ['returned', 'Returned'], ['pending_district', 'District review'],
@@ -22,10 +22,10 @@ export default function BatchesPage({ session }: { session: Session }) {
   const toast = useToast();
   const nav = useNavigate();
 
-  const { data, loading, error, reload } = useLoad(async () => {
+  const { data, loading, error, reload, updatedAt } = useLoad(async () => {
     const [batches, courses] = await Promise.all([api<any[]>('workflow', '/batches'), api<any[]>('workflow', '/courses')]);
     return { batches, courses };
-  }, []);
+  }, [], { intervalMs: 5000 });
 
   const rows = useMemo(() => {
     const term = q.trim().toLowerCase();
@@ -52,6 +52,7 @@ export default function BatchesPage({ session }: { session: Session }) {
         title="Batches"
         description={role === 'centre' ? session.user.displayName.replace(/ Admin$/, '') : role === 'district_officer' ? `${session.user.district} district` : 'All centres and districts'}
         actions={<>
+          <span className="small muted row" style={{ gap: 6 }}><span className="health-dot ok" />Live · updated {fmtTime(updatedAt)}</span>
           <Button icon="refresh" onClick={() => reload()}>Refresh</Button>
           {role === 'centre' && <Button variant="primary" icon="plus" onClick={() => setShowCreate((v) => !v)}>New batch</Button>}
         </>}

@@ -1,7 +1,7 @@
 import { Link } from 'react-router-dom';
 import { api, type Session } from '../api';
 import { useLoad } from '../components/useLoad';
-import { Alert, Card, EmptyState, Icon, Loading, Meter, PageHeader, ROLE_LABEL, Stat, StatusBadge, relTime } from '../components/ui';
+import { Alert, Card, EmptyState, Icon, Loading, Meter, PageHeader, ROLE_LABEL, Stat, StatusBadge, fmtTime, relTime } from '../components/ui';
 
 export const AUDIT_LABEL: Record<string, string> = {
   'batch.created': 'Batch created', 'candidates.uploaded': 'Candidates uploaded', 'batch.submitted': 'Submitted for review', 'batch.resubmitted': 'Resubmitted',
@@ -16,7 +16,7 @@ interface Todo { id: string; title: string; detail: string; to: string; cta: str
 export default function OverviewPage({ session }: { session: Session }) {
   const role = session.user.role;
   const elevated = role === 'admin' || role === 'state_officer';
-  const { data, loading, error } = useLoad(async () => {
+  const { data, loading, error, updatedAt } = useLoad(async () => {
     const [batches, escalations, audit, corrections] = await Promise.all([
       api<any[]>('workflow', '/batches'),
       elevated ? api<any[]>('workflow', '/escalations') : Promise.resolve([]),
@@ -24,7 +24,7 @@ export default function OverviewPage({ session }: { session: Session }) {
       role === 'admin' ? api<any[]>('workflow', '/corrections') : Promise.resolve([]),
     ]);
     return { batches, escalations, audit, corrections };
-  }, []);
+  }, [], { intervalMs: 5000 });
 
   if (loading) return <Loading />;
   if (error || !data) return <Alert tone="danger" title="Could not load the overview">{error}</Alert>;
@@ -60,7 +60,10 @@ export default function OverviewPage({ session }: { session: Session }) {
       <PageHeader
         title="Overview"
         description={`${session.user.displayName} · ${ROLE_LABEL[role]}${session.user.district ? `, ${session.user.district} district` : ''}`}
-        actions={role === 'centre' ? <Link className="btn btn-primary" to="/batches?new=1"><Icon name="plus" size={15} />New batch</Link> : <Link className="btn btn-secondary" to="/batches">All batches</Link>}
+        actions={<>
+          <span className="small muted row" style={{ gap: 6 }}><span className="health-dot ok" />Live · updated {fmtTime(updatedAt)}</span>
+          {role === 'centre' ? <Link className="btn btn-primary" to="/batches?new=1"><Icon name="plus" size={15} />New batch</Link> : <Link className="btn btn-secondary" to="/batches">All batches</Link>}
+        </>}
       />
 
       <div className="stats">

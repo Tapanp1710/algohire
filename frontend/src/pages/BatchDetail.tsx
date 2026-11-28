@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { api, ApiError, pdfUrl, type Session } from '../api';
 import { useConfirm, useToast } from '../components/feedback';
 import { useLoad } from '../components/useLoad';
 import {
   Alert, Badge, Button, Card, EmptyState, Field, Icon, Loading, PageHeader, SearchInput, Segmented, StatusBadge,
-  criterionText, fmtDateTime, relTime,
+  criterionText, fmtDateTime, fmtTime, relTime,
 } from '../components/ui';
 import { AUDIT_LABEL } from './Overview';
 
@@ -20,22 +20,19 @@ export default function BatchDetailPage({ session }: { session: Session }) {
   const role = session.user.role;
   const toast = useToast();
   const confirm = useConfirm();
-  const { data, loading, error, reload } = useLoad(async () => {
+  const { data, loading, error, reload, updatedAt } = useLoad(async () => {
     const [b, certs] = await Promise.all([
       api('workflow', `/batches/${id}`),
       api<any[]>('issuance', `/certificates?batchId=${id}`).catch(() => [] as any[]),
     ]);
     return { b, certs };
-  }, [id]);
+  }, [id], { intervalMs: 5000 });
   const b = data?.b;
   const certs = data?.certs ?? [];
   // a corrected certificate replaces an earlier one for the same candidate: count each candidate once
   const current = certs.filter((c: any) => c.status !== 'replaced');
   const eligibleCount = b?.candidates.filter((c: any) => c.eligible).length ?? 0;
   const issuing = b?.status === 'approved' && current.length < eligibleCount;
-
-  // poll while certificates are still being issued
-  useEffect(() => { if (!issuing) return; const t = setInterval(() => reload(), 2000); return () => clearInterval(t); }, [issuing]);
 
   if (loading) return <Loading label="Loading batch…" />;
   if (error || !b) return <Alert tone="danger" title="Could not load this batch">{error}</Alert>;
@@ -58,7 +55,10 @@ export default function BatchDetailPage({ session }: { session: Session }) {
           <span>Review round {b.round}</span>
           <span>{b.rule ? <>Rule <span className="chip">v{b.rule.version}</span> {b.rule.criteria.map(criterionText).join(' · ')}</> : 'Not evaluated yet'}</span>
         </>}
-        actions={<Button icon="refresh" onClick={() => reload()}>Refresh</Button>}
+        actions={<>
+          <span className="small muted row" style={{ gap: 6 }}><span className="health-dot ok" />Live · updated {fmtTime(updatedAt)}</span>
+          <Button icon="refresh" onClick={() => reload()}>Refresh</Button>
+        </>}
       />
 
       <Stepper b={b} issued={current.length} eligible={eligibleCount} />
