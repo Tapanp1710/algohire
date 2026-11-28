@@ -1,0 +1,218 @@
+openapi: 3.0.3
+info:
+  title: AlgoHire API
+  version: 1.0.0
+  description: |
+    Three independently deployable services behind one gateway. Paths are shown with their gateway prefix
+    (`/api/workflow`, `/api/issuance`, `/api/verification`); each service also serves them without the prefix on its own port
+    (4001, 4002, 4003). All responses carry `X-Correlation-Id` (send one to propagate it).
+servers:
+  - url: http://localhost:8080
+tags:
+  - name: auth
+  - name: rules
+  - name: batches
+  - name: simulator
+  - name: corrections
+  - name: certificates
+  - name: verification
+  - name: partner
+  - name: dev
+components:
+  securitySchemes:
+    bearer: { type: http, scheme: bearer, bearerFormat: JWT }
+    apiKey: { type: apiKey, in: header, name: X-API-Key }
+  schemas:
+    Error:
+      type: object
+      properties: { error: { type: string }, details: {} }
+    Criterion:
+      type: object
+      required: [field, op, value]
+      properties:
+        field: { type: string, enum: [attendance, marks, practical] }
+        op: { type: string, enum: ['>=', '>', '<=', '<', '=='] }
+        value: { type: number, minimum: 0, maximum: 100 }
+    RowError:
+      type: object
+      properties: { row: { type: integer }, column: { type: string }, value: { type: string }, message: { type: string } }
+    Verification:
+      type: object
+      properties:
+        certificateId: { type: string, example: AH-2026-7Q3KX9ZB }
+        status: { type: string, enum: [valid, revoked, replaced, not_found, invalid_format] }
+        valid: { type: boolean }
+        candidateName: { type: string }
+        courseName: { type: string }
+        centreName: { type: string }
+        issuedAt: { type: string, format: date-time }
+        replaces: { type: string, nullable: true }
+        replacedBy: { type: string, nullable: true }
+        revokedReason: { type: string, nullable: true }
+        revokedAt: { type: string, format: date-time, nullable: true }
+        pdfSha256: { type: string }
+        source: { type: string, enum: [cache, database] }
+    ReviewResult:
+      type: object
+      properties: { batchId: { type: string }, from: { type: string }, to: { type: string }, transitioned: { type: boolean } }
+paths:
+  /api/workflow/auth/login:
+    post:
+      tags: [auth]
+      requestBody: { content: { application/json: { schema: { type: object, properties: { username: { type: string }, password: { type: string } } } } } }
+      responses: { '200': { description: JWT and user }, '401': { description: invalid credentials } }
+  /api/workflow/courses:
+    get: { tags: [rules], responses: { '200': { description: courses with current rule version } } }
+  /api/workflow/courses/{id}/rules:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+    get: { tags: [rules], summary: All rule versions (newest first), responses: { '200': { description: versions } } }
+    post:
+      tags: [rules]
+      summary: Publish a new immutable rule version (admin). Applies to future evaluations only.
+      security: [{ bearer: [] }]
+      requestBody: { content: { application/json: { schema: { type: object, properties: { criteria: { type: array, items: { $ref: '#/components/schemas/Criterion' } }, notes: { type: string } } } } } }
+      responses: { '201': { description: new version }, '400': { description: invalid criteria } }
+  /api/workflow/batches:
+    get: { tags: [batches], security: [{ bearer: [] }], summary: 'Batches visible to the caller (centre → own, district officer → district)', responses: { '200': { description: list } } }
+    post:
+      tags: [batches]
+      security: [{ bearer: [] }]
+      summary: Create a draft batch (centre)
+      requestBody: { content: { application/json: { schema: { type: object, properties: { courseId: { type: string, example: WEB101 } } } } } }
+      responses: { '201': { description: batch } }
+  /api/workflow/batches/{id}:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+    get: { tags: [batches], security: [{ bearer: [] }], summary: 'Batch with candidates, current decisions, approvals and audit history', responses: { '200': { description: batch } } }
+  /api/workflow/batches/{id}/candidates:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+    put:
+      tags: [batches]
+      security: [{ bearer: [] }]
+      summary: Upload candidate CSV (all-or-nothing) and evaluate eligibility
+      description: Columns enrollment_no, name, phone, attendance, marks, optional email, practical. Max 5000 rows.
+      requestBody: { content: { text/csv: { schema: { type: string } } } }
+      responses:
+        '200': { description: '{count, eligible, ineligible, ruleVersion}' }
+        '422': { description: row-level errors; nothing saved, content: { application/json: { schema: { type: object, properties: { error: { type: string }, errors: { type: array, items: { $ref: '#/components/schemas/RowError' } } } } } } }
+        '409': { description: batch not editable }
+  /api/workflow/batches/{id}/submit:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+    post: { tags: [batches], security: [{ bearer: [] }], summary: Submit or resubmit (new round) for district review, responses: { '200': { description: batch } } }
+  /api/workflow/batches/{id}/review:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+    post:
+      tags: [batches]
+      security: [{ bearer: [] }]
+      summary: District (2 distinct approvals) or state review. Concurrency-safe.
+      requestBody: { content: { application/json: { schema: { type: object, properties: { decision: { type: string, enum: [approve, reject, return] }, comment: { type: string, description: required for reject/return } } } } } }
+      responses:
+        '200': { description: result, content: { application/json: { schema: { $ref: '#/components/schemas/ReviewResult' } } } }
+        '403': { description: 'wrong role, district or not assigned' }
+        '409': { description: 'already reviewed this round, or wrong stage' }
+  /api/workflow/batches/{id}/assign:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+    post:
+      tags: [batches]
+      security: [{ bearer: [] }]
+      summary: Reassign district officers (admin)
+      requestBody: { content: { application/json: { schema: { type: object, properties: { officerIds: { type: array, items: { type: string } }, reason: { type: string } } } } } }
+      responses: { '200': { description: assigned } }
+  /api/workflow/escalations:
+    get: { tags: [batches], security: [{ bearer: [] }], summary: Pending reviews with waiting time and overdue flag, responses: { '200': { description: list } } }
+  /api/workflow/candidates/{id}/override:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+    post:
+      tags: [batches]
+      security: [{ bearer: [] }]
+      summary: Record an explicit eligibility override with reason (state officer/admin)
+      requestBody: { content: { application/json: { schema: { type: object, properties: { eligible: { type: boolean }, reason: { type: string, minLength: 5 } } } } } }
+      responses: { '200': { description: new decision }, '409': { description: batch frozen } }
+  /api/workflow/simulator/run:
+    post:
+      tags: [simulator]
+      security: [{ bearer: [] }]
+      summary: Policy Impact Simulator (read-only transaction)
+      requestBody: { content: { application/json: { schema: { type: object, properties: { courseId: { type: string }, criteria: { type: array, items: { $ref: '#/components/schemas/Criterion' } } } } } } }
+      responses: { '200': { description: 'summary, centres[], affected[], history[], readOnly: true' } }
+  /api/workflow/corrections:
+    get: { tags: [corrections], security: [{ bearer: [] }], responses: { '200': { description: list } } }
+    post:
+      tags: [corrections]
+      summary: Request a name correction (public; holder proves the registered phone)
+      requestBody: { content: { application/json: { schema: { type: object, properties: { certificateId: { type: string }, phone: { type: string }, changes: { type: object, properties: { name: { type: string } } }, reason: { type: string } } } } } }
+      responses: { '201': { description: created }, '403': { description: phone mismatch }, '409': { description: not valid or already pending } }
+  /api/workflow/corrections/{id}/decision:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+    post:
+      tags: [corrections]
+      security: [{ bearer: [] }]
+      summary: Approve (emits correction.approved → re-issue) or reject (admin)
+      requestBody: { content: { application/json: { schema: { type: object, properties: { decision: { type: string, enum: [approve, reject] }, comment: { type: string } } } } } }
+      responses: { '200': { description: updated } }
+  /api/issuance/certificates:
+    get: { tags: [certificates], security: [{ bearer: [] }], parameters: [{ name: batchId, in: query, schema: { type: string, format: uuid } }], responses: { '200': { description: certificates with delivery status } } }
+  /api/issuance/certificates/{id}/pdf:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+    get: { tags: [certificates], summary: Certificate PDF (public), responses: { '200': { description: PDF, content: { application/pdf: {} } } } }
+  /api/issuance/certificates/{id}/revoke:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+    post:
+      tags: [certificates]
+      security: [{ bearer: [] }]
+      requestBody: { content: { application/json: { schema: { type: object, properties: { reason: { type: string } } } } } }
+      responses: { '200': { description: revoked }, '409': { description: not valid } }
+  /api/issuance/events:
+    get:
+      tags: [certificates]
+      summary: Append-only certificate event log (used to rebuild read models)
+      parameters: [{ name: afterId, in: query, schema: { type: integer } }, { name: limit, in: query, schema: { type: integer, maximum: 1000 } }]
+      responses: { '200': { description: '{events[], nextAfterId}' } }
+  /api/verification/verify/{id}:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string, example: AH-2026-7Q3KX9ZB } }]
+    get:
+      tags: [verification]
+      summary: Public verification (no login). Target of the QR code.
+      responses:
+        '200': { description: found, content: { application/json: { schema: { $ref: '#/components/schemas/Verification' } } } }
+        '404': { description: not found }
+        '400': { description: invalid format }
+  /api/verification/partner/v1/verify/bulk:
+    post:
+      tags: [partner]
+      security: [{ apiKey: [] }]
+      summary: Bulk verification, up to 1000 ids. Rate limited per partner (X-RateLimit-* headers).
+      requestBody: { content: { application/json: { schema: { type: object, properties: { certificateIds: { type: array, maxItems: 1000, items: { type: string } } } } } } }
+      responses:
+        '200': { description: '{count, summary, results[]}' }
+        '401': { description: missing/invalid key }
+        '413': { description: more than 1000 ids }
+        '429': { description: rate limited (Retry-After) }
+  /api/verification/partner/v1/certificates/{id}:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+    get: { tags: [partner], security: [{ apiKey: [] }], responses: { '200': { description: verification } } }
+  /api/verification/partner/v1/webhook:
+    put:
+      tags: [partner]
+      security: [{ apiKey: [] }]
+      summary: Set webhook URL. Deliveries are POSTed with X-AlgoHire-Event, X-AlgoHire-Delivery and X-AlgoHire-Signature `t=<unix>,v1=<hex HMAC-SHA256(secret, "<t>.<body>")>`; retried with exponential backoff.
+      requestBody: { content: { application/json: { schema: { type: object, properties: { url: { type: string } } } } } }
+      responses: { '200': { description: updated } }
+  /api/verification/admin/partners:
+    post: { tags: [partner], security: [{ bearer: [] }], summary: Create partner (returns API key once), responses: { '201': { description: created } } }
+  /api/verification/admin/rebuild:
+    post: { tags: [verification], security: [{ bearer: [] }], summary: Rebuild read model from the issuance event log, responses: { '200': { description: '{applied, certificates}' } } }
+  /api/{service}/dev/faults/{name}:
+    parameters:
+      - { name: service, in: path, required: true, schema: { type: string, enum: [workflow, issuance, verification] } }
+      - { name: name, in: path, required: true, schema: { type: string, enum: [approval_outage, broker_down, worker_crash_pdf, whatsapp_down, sms_down, partner_webhook_down, redis_down] } }
+    post:
+      tags: [dev]
+      summary: Arm (count and/or seconds) or clear ({enabled:false}) a fault — Failure Observatory
+      requestBody: { content: { application/json: { schema: { type: object, properties: { count: { type: integer }, seconds: { type: integer }, enabled: { type: boolean } } } } } }
+      responses: { '200': { description: fault states } }
+  /api/{service}/dev/observatory:
+    parameters: [{ name: service, in: path, required: true, schema: { type: string, enum: [workflow, issuance, verification] } }]
+    get: { tags: [dev], summary: 'Outbox, jobs, attempts, dedupe counters, deliveries, webhooks', responses: { '200': { description: snapshot } } }
+  /api/workflow/dev/replay/{eventId}:
+    parameters: [{ name: eventId, in: path, required: true, schema: { type: string } }]
+    post: { tags: [dev], summary: Re-publish an event to demonstrate idempotent consumers, responses: { '200': { description: replayed } } }
