@@ -1,0 +1,44 @@
+name: algohire
+
+x-service-env: &service-env
+  JWT_SECRET: ${JWT_SECRET:-dev-only-secret-change-me}
+  RABBITMQ_URL: amqp://algohire:algohire@rabbitmq:5672
+  LOG_LEVEL: info
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: algohire
+      POSTGRES_PASSWORD: algohire
+      POSTGRES_DB: algohire
+    ports: ["55432:5432"]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./infra/init-databases.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U algohire"]
+      interval: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    ports: ["56379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      retries: 20
+
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: algohire
+      RABBITMQ_DEFAULT_PASS: algohire
+    ports: ["55672:5672", "15673:15672"]
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      retries: 30
+
+volumes:
+  pgdata:

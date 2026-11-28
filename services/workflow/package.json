@@ -1,0 +1,14 @@
+{
+  "name": "@algohire/workflow",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/main.ts",
+    "start": "tsx src/main.ts"
+  },
+  "dependencies": {
+    "@algohire/shared": "1.0.0",
+    "express": "^4.19.2"
+  }
+}

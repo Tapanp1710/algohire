@@ -1,0 +1,21 @@
+{
+  "name": "algohire",
+  "private": true,
+  "version": "1.0.0",
+  "workspaces": ["packages/*", "services/*", "frontend"],
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "infra:up": "docker compose up -d postgres redis rabbitmq",
+    "dev:workflow": "npm run dev -w @algohire/workflow",
+    "dev:issuance": "npm run dev -w @algohire/issuance",
+    "dev:verification": "npm run dev -w @algohire/verification",
+    "dev:frontend": "npm run dev -w @algohire/frontend"
+  },
+  "devDependencies": {
+    "@types/node": "^20.14.10",
+    "tsx": "^4.16.2",
+    "typescript": "^5.5.3",
+    "vitest": "^2.0.3"
+  }
+}
