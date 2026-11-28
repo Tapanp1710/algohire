@@ -131,6 +131,11 @@ describe('revocation and correction re-issue', () => {
     const pdf = await request(app).get(`/certificates/${fresh[0].id}/pdf`);
     expect(pdf.status).toBe(200);
     expect(pdf.headers['content-type']).toBe('application/pdf');
+    const list = await request(app).get(`/certificates?batchId=${old.batch_id}`).set('Authorization', admin);
+    expect(list.status).toBe(200);
+    expect(list.body.map((c: any) => c.id)).toEqual(expect.arrayContaining([c2, fresh[0].id]));
+    expect(list.body[0]).toHaveProperty('delivery_status');
+    expect((await request(app).get('/certificates').set('Authorization', admin)).status).toBe(200);
     const log = await request(app).get('/events?afterId=0');
     expect(log.body.events.length).toBeGreaterThan(30);
   });

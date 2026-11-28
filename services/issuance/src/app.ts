@@ -6,6 +6,7 @@ import { SERVICE } from './worker.js';
 
 const PUBLIC_COLUMNS = `id, job_id, candidate_id, batch_id, batch_code, enrollment_no, candidate_name, course_id, course_name, centre_name,
   marks, status, replaces, replaced_by, revoked_reason, revoked_at, issued_at, pdf_sha256`;
+const cols = (alias: string) => PUBLIC_COLUMNS.split(',').map((c) => `${alias}.${c.trim()}`).join(', ');
 
 export function buildIssuanceApp(deps: { pool: Pool; broker: Broker; faults: Faults; log: Logger }) {
   const { pool, broker, faults, log } = deps;
@@ -47,9 +48,9 @@ export function buildIssuanceApp(deps: { pool: Pool; broker: Broker; faults: Fau
   }));
 
   app.get('/certificates', requireRole(), ah(async (req, res) => {
-    const { rows } = await pool.query(`SELECT ${PUBLIC_COLUMNS}, d.status AS delivery_status, d.channel AS delivery_channel
+    const { rows } = await pool.query(`SELECT ${cols('c')}, d.status AS delivery_status, d.channel AS delivery_channel
         FROM certificates c LEFT JOIN deliveries d ON d.certificate_id=c.id
-       WHERE ($1::uuid IS NULL OR batch_id=$1) ORDER BY issued_at DESC LIMIT 500`, [req.query.batchId ?? null]);
+       WHERE ($1::uuid IS NULL OR c.batch_id=$1) ORDER BY c.issued_at DESC LIMIT 500`, [req.query.batchId ?? null]);
     res.json(rows);
   }));
 
