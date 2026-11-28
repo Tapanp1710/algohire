@@ -15,7 +15,9 @@
     "dev:issuance": "npm run dev -w @algohire/issuance",
     "dev:verification": "npm run dev -w @algohire/verification",
     "dev:frontend": "npm run dev -w @algohire/frontend",
-    "e2e": "tsx scripts/e2e.ts"
+    "e2e": "tsx scripts/e2e.ts",
+    "seed:demo": "tsx scripts/seed-demo.ts",
+    "chaos": "tsx scripts/chaos.ts"
   },
   "devDependencies": {
     "@types/node": "^20.14.10",

@@ -31,6 +31,7 @@ RabbitMQ management UI: http://localhost:15673 (user and password `algohire`).
 
 ```bash
 npm install
+npx tsx scripts/seed-demo.ts  # optional: 7 batches across 3 centres so the simulator has rich data
 npm run e2e                 # 8 acceptance checks against the running stack
 npx tsx scripts/chaos.ts    # stops RabbitMQ, restarts Redis, stops workflow — all checks must pass
 ```
