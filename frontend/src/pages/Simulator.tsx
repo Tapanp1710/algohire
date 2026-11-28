@@ -72,14 +72,12 @@ export default function SimulatorPage({ session }: { session: Session }) {
   return (
     <>
       <PageHeader title="Policy impact simulator"
-        description="Test a change to a course’s qualifying rule against every live candidate before publishing it."
+        description="Compare a proposed eligibility rule with the current one before publishing it."
         actions={<select className="select" style={{ width: 340 }} aria-label="Course" value={courseId} onChange={(e) => setCourseId(e.target.value)}>
           {(courses ?? []).map((c) => <option key={c.id} value={c.id}>{c.code} — {c.name}</option>)}
         </select>} />
 
-      <Alert tone="info" title="Simulations are read-only">
-        Each run executes in a read-only database transaction. It never changes batches, eligibility decisions or issued certificates. Publishing creates a new rule version that applies only to future evaluations.
-      </Alert>
+      <Alert tone="info">Simulations are read-only: existing batches, eligibility decisions and certificates are never changed.</Alert>
       {error && <Alert tone="danger" title="Simulation failed">{error}</Alert>}
 
       {!versions ? <Loading /> : (
@@ -133,7 +131,7 @@ export default function SimulatorPage({ session }: { session: Session }) {
       {result && <Results result={result} stale={stale} />}
 
       {result && session.user.role === 'admin' && (
-        <Card title="Publish this rule" sub="Creates an immutable new version. Only future CSV uploads and re-uploads use it."
+        <Card title="Publish this rule"
           footer={<Button variant="danger" disabled={stale || !changes.length} onClick={publish}>Publish as v{(versions?.[0]?.version ?? 0) + 1}…</Button>}>
           <Field label="Change notes" htmlFor="notes" hint={stale ? 'The proposal changed after the last run — run the simulation again before publishing.' : !changes.length ? 'The proposal is identical to the current rule.' : 'You can edit these notes in the confirmation step.'}>
             <input id="notes" className="input" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Why is this rule changing?" />

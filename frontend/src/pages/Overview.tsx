@@ -59,14 +59,14 @@ export default function OverviewPage({ session }: { session: Session }) {
     <>
       <PageHeader
         title="Overview"
-        description={`${session.user.displayName} · ${ROLE_LABEL[role]}${session.user.district ? `, ${session.user.district} district` : ''}. What needs your attention and where your batches stand.`}
+        description={`${session.user.displayName} · ${ROLE_LABEL[role]}${session.user.district ? `, ${session.user.district} district` : ''}`}
         actions={role === 'centre' ? <Link className="btn btn-primary" to="/batches?new=1"><Icon name="plus" size={15} />New batch</Link> : <Link className="btn btn-secondary" to="/batches">All batches</Link>}
       />
 
       <div className="stats">
         <Stat label="Batches" value={batches.length} hint={role === 'centre' ? 'at your centre' : role === 'district_officer' ? `in ${session.user.district}` : 'across all centres'} />
         <Stat label="Awaiting review" value={by('pending_district').length + by('pending_state').length} hint={`${by('pending_district').length} district · ${by('pending_state').length} state`} tone="accent" />
-        <Stat label="Approved" value={by('approved').length} hint="certificates issued automatically" tone="success" />
+        <Stat label="Approved" value={by('approved').length} hint="certificates issued" tone="success" />
         <Stat label="Candidates eligible" value={candidates ? `${Math.round((eligible / candidates) * 100)}%` : '—'} hint={`${eligible} of ${candidates} candidates`} />
       </div>
 
@@ -115,7 +115,7 @@ export default function OverviewPage({ session }: { session: Session }) {
             </ul>
           </Card>
           {elevated && (
-            <Card title="Recent activity" sub="From the audit log" flush>
+            <Card title="Recent activity" flush>
               {audit.length ? (
                 <div className="card-body">
                   <ul className="timeline">

@@ -3,7 +3,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { api, type Session } from '../api';
 import { useToast } from '../components/feedback';
 import { useLoad } from '../components/useLoad';
-import { Alert, Button, Card, EmptyState, Field, Icon, Loading, Meter, PageHeader, SearchInput, StatusBadge, fmtDate } from '../components/ui';
+import { Alert, Button, Card, EmptyState, Field, Loading, Meter, PageHeader, SearchInput, StatusBadge, fmtDate } from '../components/ui';
 
 const STATUSES = [
   ['all', 'All statuses'], ['draft', 'Draft'], ['returned', 'Returned'], ['pending_district', 'District review'],
@@ -50,8 +50,7 @@ export default function BatchesPage({ session }: { session: Session }) {
     <>
       <PageHeader
         title="Batches"
-        description={role === 'centre' ? 'Training batches from your centre, from CSV upload through approval and certificate issuance.'
-          : role === 'district_officer' ? `Batches submitted by training centres in ${session.user.district} district.` : 'All training batches across centres and districts.'}
+        description={role === 'centre' ? session.user.displayName.replace(/ Admin$/, '') : role === 'district_officer' ? `${session.user.district} district` : 'All centres and districts'}
         actions={<>
           <Button icon="refresh" onClick={() => reload()}>Refresh</Button>
           {role === 'centre' && <Button variant="primary" icon="plus" onClick={() => setShowCreate((v) => !v)}>New batch</Button>}
@@ -89,7 +88,7 @@ export default function BatchesPage({ session }: { session: Session }) {
         </div>
         {loading ? <Loading label="Loading batches…" /> : rows.length ? (
           <div className="table-wrap"><table className="table">
-            <thead><tr><th>Batch</th><th>Course</th><th>Status</th><th className="num">Round</th><th>Eligible</th><th>District approvals</th><th>Created</th><th /></tr></thead>
+            <thead><tr><th>Batch</th><th>Course</th><th>Status</th><th className="num">Round</th><th>Eligible</th><th>District approvals</th><th>Created</th></tr></thead>
             <tbody>{rows.map((b) => (
               <tr key={b.id}>
                 <td><Link className="cell-primary" to={`/batches/${b.id}`}>{b.code}</Link><div className="cell-sub">{b.centre_name} · {b.district}</div></td>
@@ -103,7 +102,6 @@ export default function BatchesPage({ session }: { session: Session }) {
                   ? <span className={b.status === 'pending_district' ? '' : 't-success'}>{b.status === 'pending_district' ? `${b.district_approvals} of 2` : 'Complete'}</span>
                   : <span className="muted">—</span>}</td>
                 <td className="muted nowrap">{fmtDate(b.created_at)}</td>
-                <td className="actions"><Link className="btn btn-ghost btn-sm" to={`/batches/${b.id}`}>Open<Icon name="arrowRight" size={14} /></Link></td>
               </tr>))}
             </tbody>
           </table></div>

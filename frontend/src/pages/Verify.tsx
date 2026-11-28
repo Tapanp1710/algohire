@@ -43,7 +43,7 @@ export default function VerifyPage() {
 
   return (
     <div style={{ maxWidth: 920, margin: '0 auto' }}>
-      <PageHeader title="Verify a certificate" description="Anyone can check a certificate — no account needed. Scan the QR code printed on the certificate, or enter its ID." />
+      <PageHeader title="Verify a certificate" description="No account needed. Scan the QR code on the certificate or enter its ID." />
       <Card>
         <form onSubmit={submit} noValidate>
           <Field label="Certificate ID" htmlFor="cert-id" error={inputErr} hint="Printed at the bottom-left of the certificate. The QR code at the bottom-right opens this page directly.">
@@ -82,7 +82,6 @@ export default function VerifyPage() {
             <div className="card-foot" style={{ justifyContent: 'flex-start' }}>
               <a className="btn btn-primary" href={pdfUrl(result.certificateId)} download={`${result.certificateId}.pdf`}><Icon name="download" size={15} />Download PDF</a>
               <a className="btn btn-secondary" href={pdfUrl(result.certificateId)} target="_blank" rel="noreferrer"><Icon name="external" size={15} />Open in new tab</a>
-              <span className="small muted" style={{ marginLeft: 'auto' }}>Checked against the verification service ({result.source === 'cache' ? 'cached' : 'live'} record)</span>
             </div>
           )}
         </section>

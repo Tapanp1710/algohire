@@ -93,7 +93,7 @@ export default function ObservatoryPage() {
       <PageHeader title="Failure observatory"
         description="Developer console for injecting real failures into the running system and watching it recover."
         actions={<>
-          <span className="small muted row" style={{ gap: 6 }}>{!paused && <span className="spinner" style={{ width: 12, height: 12 }} />}{paused ? 'Paused' : 'Live'} · updated {fmtTime(updated)}</span>
+          <span className="small muted row" style={{ gap: 6 }}><span className={`health-dot ${paused ? 'warn' : 'ok'}`} />{paused ? 'Paused' : 'Live'} · updated {fmtTime(updated)}</span>
           <Button icon={paused ? 'play' : 'pause'} onClick={() => setPaused((p) => !p)}>{paused ? 'Resume' : 'Pause'}</Button>
         </>} />
 
@@ -189,7 +189,7 @@ export default function ObservatoryPage() {
             ...(wf.outbox ?? []).map((o: any) => ({ ...o, svc: 'workflow' })), ...(iss.outbox ?? []).map((o: any) => ({ ...o, svc: 'issuance' }))]
             .sort((a, b) => +new Date(b.created_at) - +new Date(a.created_at)).slice(0, 40)
             .map((o: any) => [o.svc, <span key="t" className="mono small">{o.type}</span>, <span key="g" className="muted mono small">{String(o.aggregate_id).slice(0, 18)}</span>,
-              o.published_at ? <span key="p" className="t-success row" style={{ gap: 4 }}><Icon name="check" size={13} />{fmtTime(o.published_at)}</span>
+              o.published_at ? <span key="p" className="t-success row nowrap" style={{ gap: 4, flexWrap: 'nowrap', whiteSpace: 'nowrap' }}><Icon name="check" size={13} />{fmtTime(o.published_at)}</span>
                 : <span key="p" className="t-warning small" title={o.last_error ?? ''}>Waiting{o.last_error ? ` — ${o.last_error}` : ''}</span>, o.attempts])} />
         </Card>
         <Card title="Notifications" sub={(iss.deliveries ?? []).map((d: any) => `${d.n} ${d.status}${d.channel ? ` via ${d.channel === 'sms' ? 'SMS' : 'WhatsApp'}` : ''}`).join(' · ') || 'No deliveries yet'} flush>

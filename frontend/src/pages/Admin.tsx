@@ -55,7 +55,7 @@ export default function AdminPage() {
 
   return (
     <>
-      <PageHeader title="Corrections & revocation" description="Review certificate correction requests from candidates and revoke certificates that must no longer be accepted. Every action is recorded." />
+      <PageHeader title="Corrections & revocation" description="Name-correction requests and certificate revocation. All decisions are recorded in the audit log." />
 
       <Card title="Correction requests" sub={`${pending.length} awaiting decision`}
         actions={<Segmented label="Filter corrections" value={cFilter} onChange={setCFilter} options={[{ value: 'pending', label: 'Pending', count: pending.length }, { value: 'all', label: 'All', count: corr.data?.length ?? 0 }]} />} flush>
